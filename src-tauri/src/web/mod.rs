@@ -18,7 +18,7 @@ use axum::{
 use futures_util::stream::{self, Stream};
 use serde_json::json;
 use std::{convert::Infallible, path::PathBuf, sync::Arc, time::Duration};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 use crate::{
     runtime::{SseEvent, WebRuntime},
@@ -110,23 +110,43 @@ async fn meta_handler(State(meta): State<Arc<MetaState>>) -> impl IntoResponse {
     }))
 }
 
+#[derive(Clone)]
+struct SseState {
+    tx: broadcast::Sender<SseEvent>,
+    shutdown_rx: watch::Receiver<bool>,
+}
+
 async fn sse_events_handler(
-    State(tx): State<broadcast::Sender<SseEvent>>,
+    State(sse): State<SseState>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let rx = tx.subscribe();
-    let stream = stream::unfold(rx, |mut rx| async move {
+    let rx = sse.tx.subscribe();
+    let shutdown_rx = sse.shutdown_rx.clone();
+    let stream = stream::unfold((rx, shutdown_rx), |(mut rx, mut shutdown_rx)| async move {
+        if *shutdown_rx.borrow() {
+            return None;
+        }
         loop {
-            match rx.recv().await {
-                Ok(ev) => {
-                    let data = serde_json::to_string(&ev.payload).unwrap_or_else(|_| "null".into());
-                    let sse = Event::default().event(ev.event).data(data);
-                    return Some((Ok(sse), rx));
+            tokio::select! {
+                biased;
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
+                        return None;
+                    }
                 }
-                Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                    log::warn!("SSE client lagged by {skipped} events");
-                    continue;
+                res = rx.recv() => {
+                    match res {
+                        Ok(ev) => {
+                            let data = serde_json::to_string(&ev.payload).unwrap_or_else(|_| "null".into());
+                            let sse = Event::default().event(ev.event).data(data);
+                            return Some((Ok(sse), (rx, shutdown_rx)));
+                        }
+                        Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                            log::warn!("SSE client lagged by {skipped} events");
+                            continue;
+                        }
+                        Err(broadcast::error::RecvError::Closed) => return None,
+                    }
                 }
-                Err(broadcast::error::RecvError::Closed) => return None,
             }
         }
     });
@@ -141,6 +161,7 @@ async fn sse_events_handler(
 pub fn build_router(
     cfg: &WebServerConfig,
     app_state: Arc<AppState>,
+    shutdown_rx: watch::Receiver<bool>,
 ) -> std::io::Result<(Router, Arc<SecurityGuard>)> {
     let path_guard = Arc::new(PathGuard::new(
         cfg.data_dir.clone(),
@@ -213,7 +234,7 @@ pub fn build_router(
 
     let events_router = Router::new()
         .route("/api/events", get(sse_events_handler))
-        .with_state(tx);
+        .with_state(SseState { tx, shutdown_rx });
 
     let meta_router = Router::new()
         .route("/api/health", get(health_handler))

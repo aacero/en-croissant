@@ -162,7 +162,9 @@ async fn main() {
         );
     }
 
-    let (router, _guard) = match build_router(&cfg, app_state.clone()) {
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+
+    let (router, _guard) = match build_router(&cfg, app_state.clone(), shutdown_rx) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("[en-croissant-web] failed to initialize server: {e}");
@@ -190,14 +192,36 @@ async fn main() {
     let server = axum::Server::bind(&addr)
         .serve(router.into_make_service())
         .with_graceful_shutdown(async move {
-            let _ = tokio::signal::ctrl_c().await;
+            wait_for_shutdown_signal().await;
             eprintln!("[en-croissant-web] shutting down, stopping active engines...");
+            let _ = shutdown_tx.send(true);
             cleanup_state.kill_all_engines_sync();
+            // Guarantee exit even if a browser keeps an idle keep-alive socket open.
+            tokio::spawn(async {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                std::process::exit(0);
+            });
         });
 
     if let Err(e) = server.await {
         eprintln!("[en-croissant-web] server error: {e}");
         app_state.kill_all_engines_sync();
         std::process::exit(1);
+    }
+}
+
+async fn wait_for_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sigterm = signal(SignalKind::terminate()).expect("failed to install SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = sigterm.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
     }
 }
