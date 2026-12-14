@@ -23,7 +23,7 @@ import { match } from "ts-pattern";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { Chessground, type ChessgroundRef } from "@/chessground/Chessground";
-import { useEboardTarget } from "@/eboard/EboardContext";
+import { useEboardContext, useEboardTarget } from "@/eboard/EboardContext";
 import { moveHintSquares } from "@/eboard/reconciler";
 import { getNodeAtPath } from "@/utils/treeReducer";
 import {
@@ -184,6 +184,15 @@ function Board({
   const [sessionStats, setSessionStats] = useAtom(practiceSessionStatsAtom);
   const cardStartTime = useAtomValue(practiceCardStartTimeAtom);
 
+  const eboardCtx = useEboardContext();
+  const analysisQuizSide =
+    !practicing &&
+    !onMove &&
+    eboardCtx?.prefs.analysisQuiz &&
+    eboardCtx.prefs.analysisQuiz !== "off"
+      ? eboardCtx.prefs.analysisQuiz
+      : null;
+
   async function makeMove(move: NormalMove) {
     if (!pos) return;
     const san = makeSan(pos, move);
@@ -234,6 +243,20 @@ function Board({
         });
       }
     } else {
+      const expectedMainlineSan = currentNode.children[0]?.san;
+      if (analysisQuizSide && pos.turn === analysisQuizSide && expectedMainlineSan) {
+        if (san !== expectedMainlineSan) {
+          notifications.show({
+            id: "analysis-quiz-feedback",
+            title: "Not the game move",
+            message: `${san} differs from the mainline. Take back to try again, or lift your King 1s for a hint.`,
+            color: "orange",
+            autoClose: 4000,
+          });
+        } else {
+          notifications.hide("analysis-quiz-feedback");
+        }
+      }
       storeMakeMove({
         payload: move,
         clock: pos.turn === "white" ? whiteTime : blackTime,
@@ -398,20 +421,22 @@ function Board({
     }
   }, [onTakeback, disableVariations, practicing, goToPrevious]);
 
+  const isAnalysisQuiz = Boolean(analysisQuizSide && nextMainlineUci);
+
   const eboard = useEboardTarget({
     positionKey: `${currentTab?.value ?? "board"}:${position.join(".")}:${currentNode.fen}`,
     currentFen: currentNode.fen,
     parentFen,
     nextMainlineUci,
-    quizColor: practicing && practiceCard ? turn : null,
-    quizMode: Boolean(practicing && practiceCard),
+    quizColor: practicing && practiceCard ? turn : analysisQuizSide,
+    quizMode: Boolean((practicing && practiceCard) || isAnalysisQuiz),
     allowMoves: canAcceptEboardMove,
     allowTakeback: canAcceptEboardTakeback,
     onBoardMove: handleEboardMove,
     onBoardTakeback: handleEboardTakeback,
   });
 
-  if (eboard?.quizHintRevealed && practicing && nextMainlineUci) {
+  if (eboard?.quizHintRevealed && (practicing || isAnalysisQuiz) && nextMainlineUci) {
     const hintSquares = moveHintSquares(nextMainlineUci, currentNode.fen);
     if (hintSquares.length === 2) {
       shapes = shapes.concat({

@@ -7,6 +7,7 @@ import {
   Divider,
   Group,
   Popover,
+  SegmentedControl,
   Stack,
   Switch,
   Text,
@@ -27,6 +28,7 @@ import {
 } from "@tabler/icons-react";
 import { useState } from "react";
 import { useEboardContext } from "@/eboard/EboardContext";
+import type { AnalysisQuizMode } from "@/eboard/useEboard";
 
 export function EboardMenu({ compact = false }: { compact?: boolean }) {
   const eboard = useEboardContext();
@@ -52,6 +54,9 @@ export function EboardMenu({ compact = false }: { compact?: boolean }) {
 
   const isConnected = status.state === "connected";
   const isConnecting = status.state === "connecting";
+  const isUnexpectedDisconnect =
+    status.state === "disconnected" && Boolean(status.error);
+  const isProblem = status.state === "error" || isUnexpectedDisconnect;
   const isMismatch =
     isConnected && syncState.kind === "mismatch" && syncState.diffSquares.length > 0;
   const isSynced = isConnected && syncState.kind === "synced";
@@ -63,7 +68,7 @@ export function EboardMenu({ compact = false }: { compact?: boolean }) {
       ? "var(--mantine-color-green-5)"
       : isConnecting || isWaitingForBoard
         ? "var(--mantine-color-blue-5)"
-        : status.state === "error"
+        : isProblem
           ? "var(--mantine-color-red-5)"
           : "var(--mantine-color-dimmed)";
 
@@ -81,12 +86,31 @@ export function EboardMenu({ compact = false }: { compact?: boolean }) {
           ? shortName
           : isConnecting
             ? "Connecting…"
-            : status.state === "error"
-              ? "Error"
-              : "E-Board";
+            : isUnexpectedDisconnect
+              ? "Disconnected"
+              : status.state === "error"
+                ? "Error"
+                : "E-Board";
 
-  const canRevealHint =
+  const buttonColor = isMismatch
+    ? "orange"
+    : isSynced
+      ? "green"
+      : isProblem
+        ? "red"
+        : "gray";
+
+  const activeTurn = activeTarget?.currentFen
+    ? activeTarget.currentFen.trim().split(/\s+/)[1] === "b"
+      ? "black"
+      : "white"
+    : null;
+  const isPlayersQuizTurn =
     Boolean(activeTarget?.quizMode) &&
+    activeTarget?.quizColor !== null &&
+    activeTurn === activeTarget?.quizColor;
+  const canRevealHint =
+    isPlayersQuizTurn &&
     Boolean(activeTarget?.nextMainlineUci) &&
     !quizHintRevealed;
 
@@ -106,8 +130,8 @@ export function EboardMenu({ compact = false }: { compact?: boolean }) {
         {compact ? (
           <Tooltip label={`E-Board: ${badgeLabel}`} position="right">
             <ActionIcon
-              variant={isConnected ? "light" : "subtle"}
-              color={isMismatch ? "orange" : isSynced ? "green" : "gray"}
+              variant={isConnected || isProblem ? "light" : "subtle"}
+              color={buttonColor}
               size="lg"
               onClick={() => setOpened((o) => !o)}
               aria-label="E-Board connection"
@@ -118,8 +142,8 @@ export function EboardMenu({ compact = false }: { compact?: boolean }) {
         ) : (
           <Button
             size="compact-xs"
-            variant={isConnected ? "light" : "subtle"}
-            color={isMismatch ? "orange" : isSynced ? "green" : "gray"}
+            variant={isConnected || isProblem ? "light" : "subtle"}
+            color={buttonColor}
             onClick={() => setOpened((o) => !o)}
             leftSection={
               <Box
@@ -170,11 +194,11 @@ export function EboardMenu({ compact = false }: { compact?: boolean }) {
                     ? "orange"
                     : isSynced
                       ? "green"
-                      : isConnecting
-                        ? "blue"
-                        : status.state === "error"
-                          ? "red"
-                          : "gray"
+                    : isConnecting
+                      ? "blue"
+                      : isProblem
+                        ? "red"
+                        : "gray"
                 }
               >
                 {status.state}
@@ -189,9 +213,22 @@ export function EboardMenu({ compact = false }: { compact?: boolean }) {
             </Text>
           )}
 
-          {status.state === "error" && status.error && (
+          {isProblem && status.error && (
             <Alert color="red" p="xs" icon={<IconAlertTriangle size={14} />}>
-              <Text size="xs">{status.error}</Text>
+              <Stack gap={6}>
+                <Text size="xs">{status.error}</Text>
+                {wsSupported && prefs.evoWsUrl && (
+                  <Button
+                    size="compact-xs"
+                    color="red"
+                    variant="light"
+                    leftSection={<IconWifi size={12} />}
+                    onClick={() => void connect("ws", prefs.evoWsUrl)}
+                  >
+                    Reconnect Evo
+                  </Button>
+                )}
+              </Stack>
             </Alert>
           )}
 
@@ -360,6 +397,38 @@ export function EboardMenu({ compact = false }: { compact?: boolean }) {
                 updatePrefs({ flipped: e.currentTarget.checked })
               }
             />
+          </Stack>
+
+          <Divider />
+
+          <Stack gap={4}>
+            <Group justify="space-between" align="center">
+              <Text size="xs" fw={500}>
+                Guess the Move (Analysis Quiz)
+              </Text>
+              {prefs.analysisQuiz !== "off" && (
+                <Badge size="xs" variant="light" color="yellow">
+                  {prefs.analysisQuiz}
+                </Badge>
+              )}
+            </Group>
+            <SegmentedControl
+              size="xs"
+              fullWidth
+              value={prefs.analysisQuiz}
+              onChange={(val) =>
+                updatePrefs({ analysisQuiz: val as AnalysisQuizMode })
+              }
+              data={[
+                { label: "Off", value: "off" },
+                { label: "White", value: "white" },
+                { label: "Black", value: "black" },
+              ]}
+            />
+            <Text size="11px" c="dimmed">
+              Hides guide LEDs on your turn (opponent moves still guide if enabled). Lift
+              your King 1s to reveal a hint.
+            </Text>
           </Stack>
         </Stack>
       </Popover.Dropdown>

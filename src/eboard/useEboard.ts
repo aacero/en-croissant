@@ -1,3 +1,4 @@
+import { notifications } from "@mantine/notifications";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Key } from "@lichess-org/chessground/types";
 import { ChessnutBleAdapter, ChessnutUsbAdapter } from "./chessnut";
@@ -18,15 +19,39 @@ import type {
   EboardTransport,
 } from "./types";
 
+export type AnalysisQuizMode = "off" | "white" | "black";
+
 export interface EboardPrefs {
   ledsEnabled: boolean;
   guideNextMove: boolean;
   flipped: boolean;
   soundEnabled: boolean;
   evoWsUrl: string;
+  analysisQuiz: AnalysisQuizMode;
 }
 
 const PREFS_STORAGE_KEY = "en-croissant-eboard-prefs-v1";
+const EVO_SESSION_ACTIVE_KEY = "en-croissant-evo-was-connected";
+
+function setEvoSessionActive(active: boolean): void {
+  try {
+    if (active) {
+      sessionStorage.setItem(EVO_SESSION_ACTIVE_KEY, "1");
+    } else {
+      sessionStorage.removeItem(EVO_SESSION_ACTIVE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function wasEvoSessionActive(): boolean {
+  try {
+    return sessionStorage.getItem(EVO_SESSION_ACTIVE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 
 const DEFAULT_PREFS: EboardPrefs = {
   ledsEnabled: true,
@@ -34,7 +59,13 @@ const DEFAULT_PREFS: EboardPrefs = {
   flipped: false,
   soundEnabled: true,
   evoWsUrl: "",
+  analysisQuiz: "off",
 };
+
+function parseAnalysisQuiz(val: unknown): AnalysisQuizMode {
+  if (val === "white" || val === "black") return val;
+  return "off";
+}
 
 function loadPrefs(): EboardPrefs {
   try {
@@ -50,6 +81,7 @@ function loadPrefs(): EboardPrefs {
         typeof parsed.evoWsUrl === "string"
           ? parsed.evoWsUrl.trim()
           : DEFAULT_PREFS.evoWsUrl,
+      analysisQuiz: parseAnalysisQuiz(parsed.analysisQuiz),
     };
   } catch {
     return DEFAULT_PREFS;
@@ -167,6 +199,7 @@ export function useEboard({
   // from immediately entering a move or takeback on connect).
   const hasInitialSyncRef = useRef(false);
   const wasSyncedRef = useRef(false);
+  const wasConnectedRef = useRef(false);
   const lastQueuedLedKeyRef = useRef<string>("");
   const ledWriteSeqRef = useRef(0);
   const teardownPromiseRef = useRef<Promise<void>>(Promise.resolve());
@@ -563,6 +596,8 @@ export function useEboard({
 
   const disconnect = useCallback(async () => {
     const myAttempt = ++attemptIdRef.current;
+    wasConnectedRef.current = false;
+    setEvoSessionActive(false);
     setStatus({ state: "disconnected" });
     await teardownActiveAdapter();
     if (attemptIdRef.current !== myAttempt) return;
@@ -602,10 +637,18 @@ export function useEboard({
           onStatus: (nextStatus) => {
             if (attemptIdRef.current !== myAttempt) return;
             setStatus(nextStatus);
+            if (nextStatus.state === "connected") {
+              wasConnectedRef.current = true;
+              setEvoSessionActive(transport === "ws");
+              notifications.hide("eboard-disconnect");
+              return;
+            }
             if (
               nextStatus.state === "disconnected" ||
               nextStatus.state === "error"
             ) {
+              const droppedUnexpectedly = wasConnectedRef.current;
+              wasConnectedRef.current = false;
               clearTimers();
               lastPlacementRef.current = null;
               lastQueuedLedKeyRef.current = "";
@@ -615,6 +658,20 @@ export function useEboard({
               setSyncState({ kind: "idle" });
               if (activeAdapterRef.current === adapter) {
                 activeAdapterRef.current = null;
+              }
+              if (droppedUnexpectedly) {
+                if (prefsRef.current.soundEnabled) {
+                  playAlertCue();
+                }
+                notifications.show({
+                  id: "eboard-disconnect",
+                  color: "red",
+                  title: "E-Board disconnected",
+                  message:
+                    nextStatus.error ||
+                    "Connection to the physical board was lost. Open E-Board menu to reconnect.",
+                  autoClose: 8000,
+                });
               }
             }
           },
@@ -642,10 +699,22 @@ export function useEboard({
     setPrefs((prev) => ({ ...prev, ...patch }));
   }, []);
 
+  // Auto-reconnect Chessnut Evo across page reloads (e.g. Ctrl+R) when it was
+  // actively connected before the reload and not manually disconnected.
+  const didAutoReconnectRef = useRef(false);
+  useEffect(() => {
+    if (didAutoReconnectRef.current) return;
+    didAutoReconnectRef.current = true;
+    if (wsSupported && wasEvoSessionActive() && prefsRef.current.evoWsUrl) {
+      void connect("ws", prefsRef.current.evoWsUrl);
+    }
+  }, [connect, wsSupported]);
+
   // Invalidate attempt immediately and cleanly disconnect on unmount
   useEffect(() => {
     return () => {
       attemptIdRef.current++;
+      wasConnectedRef.current = false;
       clearTimers();
       const adapter = activeAdapterRef.current;
       activeAdapterRef.current = null;

@@ -313,7 +313,7 @@ export class ChessnutEvoAdapter implements EboardAdapter {
     const resolvedUrl = normalizeEvoWsUrl(this.wsUrl);
     if (isMixedContentWsBlocked(resolvedUrl)) {
       throw new Error(
-        "Browser blocks remote ws:// from an HTTPS page. Open scid-web over http:// (e.g. http://127.0.0.1:8780) or proxy the Evo via wss://."
+        "Browser blocks remote ws:// from an HTTPS page. Open en-croissant-web over http:// (e.g. http://127.0.0.1:8782) or proxy the Evo via wss://."
       );
     }
 
