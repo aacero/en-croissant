@@ -237,6 +237,8 @@ pub async fn invoke_command(
             result_resp(chess::kill_engines_impl(a.tab, state).await)
         }
 
+        "stop_all_engines" => ok_json(state.stop_all_engines().await),
+
         "get_engine_logs" => {
             #[derive(Deserialize)]
             struct Args {

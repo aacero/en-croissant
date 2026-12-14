@@ -848,6 +848,17 @@ impl GameManager {
         Ok(())
     }
 
+    pub async fn abort_all_games(&self) -> usize {
+        let ids: Vec<GameId> = self.games.iter().map(|e| e.key().clone()).collect();
+        let mut aborted = 0;
+        for id in ids {
+            if self.abort_game(&id).await.is_ok() {
+                aborted += 1;
+            }
+        }
+        aborted
+    }
+
     pub async fn get_engine_logs(
         &self,
         game_id: &str,

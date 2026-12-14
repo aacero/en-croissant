@@ -1,6 +1,7 @@
 import { AppShell } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { createRootRouteWithContext, Outlet, useNavigate } from "@tanstack/react-router";
+import { invoke } from "@tauri-apps/api/core";
 import { TauriEvent } from "@tauri-apps/api/event";
 import { Menu, MenuItem, PredefinedMenuItem, Submenu } from "@tauri-apps/api/menu";
 import { appLogDir, resolve } from "@tauri-apps/api/path";
@@ -11,7 +12,7 @@ import { platform } from "@tauri-apps/plugin-os";
 import { exit, relaunch } from "@tauri-apps/plugin-process";
 import { openPath, openUrl } from "@tauri-apps/plugin-opener";
 import { check } from "@tauri-apps/plugin-updater";
-import { useAtom, useAtomValue } from "jotai";
+import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useHotkeys } from "react-hotkeys-hook";
 import { useTranslation } from "react-i18next";
@@ -23,6 +24,7 @@ import { SideBar } from "@/components/Sidebar";
 import TopBar from "@/components/TopBar";
 import {
   activeTabAtom,
+  disableAllEnginesAtom,
   nativeBarAtom,
   showSidebarAtom,
   showTabBarAtom,
@@ -167,6 +169,48 @@ function RootLayout() {
     setShowTabBar((prev) => !prev);
   }, [setShowTabBar]);
 
+  const disableAllEngines = useSetAtom(disableAllEnginesAtom);
+  const stopAllEnginesWeb = useCallback(async () => {
+    disableAllEngines();
+    try {
+      const summary = await invoke<{
+        enginesStopped: number;
+        analysisJobsCancelled: number;
+        gamesAborted: number;
+      }>("stop_all_engines");
+      const parts: string[] = [];
+      if (summary.enginesStopped > 0) {
+        parts.push(
+          `${summary.enginesStopped} engine${summary.enginesStopped === 1 ? "" : "s"}`,
+        );
+      }
+      if (summary.analysisJobsCancelled > 0) {
+        parts.push(
+          `${summary.analysisJobsCancelled} analysis job${summary.analysisJobsCancelled === 1 ? "" : "s"}`,
+        );
+      }
+      if (summary.gamesAborted > 0) {
+        parts.push(
+          `${summary.gamesAborted} active game${summary.gamesAborted === 1 ? "" : "s"}`,
+        );
+      }
+      notifications.show({
+        title: "Stopped Engines",
+        message:
+          parts.length > 0
+            ? `Stopped ${parts.join(", ")}.`
+            : "No running engines or background jobs.",
+        color: parts.length > 0 ? "teal" : "gray",
+      });
+    } catch (cause) {
+      notifications.show({
+        title: t("Common.Error"),
+        message: cause instanceof Error ? cause.message : String(cause),
+        color: "red",
+      });
+    }
+  }, [disableAllEngines, t]);
+
   const [keyMap] = useAtom(keyMapAtom);
 
   useHotkeys(keyMap.NEW_TAB.keys, createNewTab);
@@ -271,15 +315,25 @@ function RootLayout() {
             shortcut: keyMap.OPEN_FILE.keys,
             action: openNewFile,
           },
-          ...(!isMacOS
+          ...(import.meta.env.VITE_WEB_MODE === "1"
             ? [
                 {
-                  label: t("Menu.File.Exit"),
-                  id: "exit",
-                  action: () => exit(0),
+                  label: "Stop Engines",
+                  id: "stop_engines",
+                  action: () => {
+                    void stopAllEnginesWeb();
+                  },
                 },
               ]
-            : []),
+            : !isMacOS
+              ? [
+                  {
+                    label: t("Menu.File.Exit"),
+                    id: "exit",
+                    action: () => exit(0),
+                  },
+                ]
+              : []),
         ],
       },
       ...(!isMacOS ? [] : [macOSEditMenu]),
@@ -364,6 +418,7 @@ function RootLayout() {
       createNewTab,
       keyMap,
       openNewFile,
+      stopAllEnginesWeb,
       toggleFullscreen,
       toggleSidebar,
       toggleTabBar,

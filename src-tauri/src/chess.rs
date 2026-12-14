@@ -142,7 +142,7 @@ impl EngineProcess {
         Ok(())
     }
 
-    async fn kill(&mut self) -> Result<(), Error> {
+    pub(crate) async fn kill(&mut self) -> Result<(), Error> {
         self.base.quit().await?;
         self.running = false;
         Ok(())

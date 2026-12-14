@@ -73,6 +73,14 @@ pub struct AppState {
     pub(crate) read_only: bool,
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StopEnginesSummary {
+    pub engines_stopped: usize,
+    pub analysis_jobs_cancelled: usize,
+    pub games_aborted: usize,
+}
+
 impl AppState {
     pub fn new_with_read_only(read_only: bool) -> Self {
         Self {
@@ -97,6 +105,37 @@ impl AppState {
             if let Ok(mut process) = entry.value().try_lock() {
                 process.kill_sync();
             }
+        }
+    }
+
+    pub async fn stop_all_engines(&self) -> StopEnginesSummary {
+        let mut analysis_jobs_cancelled = 0;
+        for entry in self.analysis_cancel_flags.iter() {
+            if !entry.value().swap(true, std::sync::atomic::Ordering::SeqCst) {
+                analysis_jobs_cancelled += 1;
+            }
+        }
+
+        let keys: Vec<_> = self
+            .engine_processes
+            .iter()
+            .map(|x| x.key().clone())
+            .collect();
+        let mut engines_stopped = 0;
+        for key in keys {
+            if let Some((_, proc_arc)) = self.engine_processes.remove(&key) {
+                let mut process = proc_arc.lock().await;
+                let _ = process.kill().await;
+                engines_stopped += 1;
+            }
+        }
+
+        let games_aborted = self.game_manager.abort_all_games().await;
+
+        StopEnginesSummary {
+            engines_stopped,
+            analysis_jobs_cancelled,
+            games_aborted,
         }
     }
 }

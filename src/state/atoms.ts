@@ -745,3 +745,27 @@ export const enableAllAtom = atom(null, (get, set, value: boolean) => {
         set(atom, { ...get(atom), enabled: value });
     }
 });
+
+export const disableAllEnginesAtom = atom(null, (get, set) => {
+    const engines = get(enginesAtom);
+    if (!engines) return;
+    const tabs = get(tabsAtom);
+    const activeTab = get(activeTabAtom);
+    const tabIds = new Set<string>(tabs.map((t) => t.value));
+    if (activeTab) tabIds.add(activeTab);
+
+    for (const tab of tabIds) {
+        for (const engine of engines.filter((e) => e.loaded)) {
+            const settingsAtom = tabEngineSettingsFamily({
+                tab,
+                engineId: engine.id,
+                defaultSettings: engine.type === "local" ? engine.settings || [] : undefined,
+                defaultGo: engine.go ?? undefined,
+            });
+            const current = get(settingsAtom);
+            if (current.enabled) {
+                set(settingsAtom, { ...current, enabled: false });
+            }
+        }
+    }
+});
