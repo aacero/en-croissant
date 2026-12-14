@@ -1,0 +1,343 @@
+import {
+  ActionIcon,
+  Alert,
+  Badge,
+  Box,
+  Button,
+  Divider,
+  Group,
+  Popover,
+  Stack,
+  Switch,
+  Text,
+  TextInput,
+  Tooltip,
+} from "@mantine/core";
+import {
+  IconAlertTriangle,
+  IconBatteryCharging,
+  IconBluetooth,
+  IconBulb,
+  IconCheck,
+  IconChess,
+  IconPlugConnected,
+  IconPlugOff,
+  IconUsb,
+  IconWifi,
+} from "@tabler/icons-react";
+import { useState } from "react";
+import { useEboardContext } from "@/eboard/EboardContext";
+
+export function EboardMenu({ compact = false }: { compact?: boolean }) {
+  const eboard = useEboardContext();
+  const [opened, setOpened] = useState(false);
+  const [wsInput, setWsInput] = useState(() => eboard?.prefs.evoWsUrl ?? "");
+
+  if (!eboard) return null;
+
+  const {
+    status,
+    syncState,
+    prefs,
+    usbSupported,
+    bleSupported,
+    wsSupported,
+    activeTarget,
+    quizHintRevealed,
+    revealQuizHint,
+    connect,
+    disconnect,
+    updatePrefs,
+  } = eboard;
+
+  const isConnected = status.state === "connected";
+  const isConnecting = status.state === "connecting";
+  const isMismatch = isConnected && syncState.kind === "mismatch";
+  const isSynced = isConnected && syncState.kind === "synced";
+
+  const dotColor = isMismatch
+    ? "var(--mantine-color-orange-5)"
+    : isSynced
+      ? "var(--mantine-color-green-5)"
+      : isConnecting
+        ? "var(--mantine-color-blue-5)"
+        : status.state === "error"
+          ? "var(--mantine-color-red-5)"
+          : "var(--mantine-color-dimmed)";
+
+  const badgeLabel = isMismatch
+    ? `Sync (${syncState.diffSquares.length})`
+    : isSynced
+      ? status.deviceName
+        ? status.deviceName.replace(/^Chessnut\s*/i, "") || "Synced"
+        : "Synced"
+      : isConnecting
+        ? "Connecting…"
+        : status.state === "error"
+          ? "Error"
+          : "E-Board";
+
+  const canRevealHint =
+    Boolean(activeTarget?.quizMode) &&
+    Boolean(activeTarget?.nextMainlineUci) &&
+    !quizHintRevealed;
+
+  return (
+    <Popover
+      opened={opened}
+      onChange={(next) => {
+        if (next) setWsInput(prefs.evoWsUrl);
+        setOpened(next);
+      }}
+      width={330}
+      position={compact ? "right-end" : "bottom-end"}
+      shadow="lg"
+      withArrow
+    >
+      <Popover.Target>
+        {compact ? (
+          <Tooltip label={`E-Board: ${badgeLabel}`} position="right">
+            <ActionIcon
+              variant={isConnected ? "light" : "subtle"}
+              color={isMismatch ? "orange" : isSynced ? "green" : "gray"}
+              size="lg"
+              onClick={() => setOpened((o) => !o)}
+              aria-label="E-Board connection"
+            >
+              <IconChess size="1.3rem" />
+            </ActionIcon>
+          </Tooltip>
+        ) : (
+          <Button
+            size="compact-xs"
+            variant={isConnected ? "light" : "subtle"}
+            color={isMismatch ? "orange" : isSynced ? "green" : "gray"}
+            onClick={() => setOpened((o) => !o)}
+            leftSection={
+              <Box
+                style={{
+                  width: 8,
+                  height: 8,
+                  borderRadius: "50%",
+                  backgroundColor: dotColor,
+                }}
+              />
+            }
+            styles={{
+              root: { transform: "none" },
+              label: { fontWeight: 500, fontSize: "0.78rem" },
+            }}
+          >
+            {badgeLabel}
+          </Button>
+        )}
+      </Popover.Target>
+
+      <Popover.Dropdown>
+        <Stack gap="xs">
+          <Group justify="space-between" align="center">
+            <Group gap={6}>
+              <IconPlugConnected size={16} />
+              <Text fw={600} size="sm">
+                Chessnut E-Board
+              </Text>
+            </Group>
+            <Group gap={6}>
+              {status.batteryPct !== undefined && (
+                <Badge
+                  size="xs"
+                  variant="light"
+                  color={status.batteryPct < 20 ? "red" : "teal"}
+                  leftSection={
+                    status.charging ? <IconBatteryCharging size={11} /> : undefined
+                  }
+                >
+                  {status.batteryPct}%
+                </Badge>
+              )}
+              <Badge
+                size="xs"
+                color={
+                  isMismatch
+                    ? "orange"
+                    : isSynced
+                      ? "green"
+                      : isConnecting
+                        ? "blue"
+                        : status.state === "error"
+                          ? "red"
+                          : "gray"
+                }
+              >
+                {status.state}
+              </Badge>
+            </Group>
+          </Group>
+
+          {status.deviceName && (
+            <Text size="xs" c="dimmed">
+              {status.deviceName}
+              {status.transport ? ` (${status.transport.toUpperCase()})` : ""}
+            </Text>
+          )}
+
+          {status.state === "error" && status.error && (
+            <Alert color="red" p="xs" icon={<IconAlertTriangle size={14} />}>
+              <Text size="xs">{status.error}</Text>
+            </Alert>
+          )}
+
+          {isConnected && (
+            <Alert
+              color={isMismatch ? "orange" : "green"}
+              p="xs"
+              icon={
+                isMismatch ? (
+                  <IconAlertTriangle size={14} />
+                ) : (
+                  <IconCheck size={14} />
+                )
+              }
+            >
+              {isMismatch ? (
+                <Text size="xs">
+                  Fix squares: <b>{syncState.diffSquares.join(", ")}</b>
+                </Text>
+              ) : (
+                <Text size="xs">Physical board synced with screen</Text>
+              )}
+            </Alert>
+          )}
+
+          {canRevealHint && (
+            <Button
+              size="xs"
+              variant="light"
+              color="yellow"
+              leftSection={<IconBulb size={14} />}
+              onClick={revealQuizHint}
+            >
+              Reveal Hint (or lift King 1s)
+            </Button>
+          )}
+
+          <Divider />
+
+          {isConnected || isConnecting ? (
+            <Button
+              size="xs"
+              color="red"
+              variant="light"
+              leftSection={<IconPlugOff size={14} />}
+              onClick={() => void disconnect()}
+              fullWidth
+            >
+              Disconnect
+            </Button>
+          ) : (
+            <Stack gap="xs">
+              <Group grow gap="xs">
+                <Tooltip
+                  label={
+                    usbSupported
+                      ? "Connect Chessnut via USB (WebHID)"
+                      : "WebHID requires Chromium over HTTPS or localhost"
+                  }
+                >
+                  <Button
+                    size="xs"
+                    variant="default"
+                    leftSection={<IconUsb size={14} />}
+                    disabled={!usbSupported}
+                    onClick={() => void connect("usb")}
+                  >
+                    USB
+                  </Button>
+                </Tooltip>
+                <Tooltip
+                  label={
+                    bleSupported
+                      ? "Connect Chessnut via Bluetooth (Web Bluetooth)"
+                      : "Web Bluetooth requires Chromium over HTTPS or localhost"
+                  }
+                >
+                  <Button
+                    size="xs"
+                    variant="default"
+                    leftSection={<IconBluetooth size={14} />}
+                    disabled={!bleSupported}
+                    onClick={() => void connect("ble")}
+                  >
+                    Bluetooth
+                  </Button>
+                </Tooltip>
+              </Group>
+
+              <Group gap={6} align="flex-end">
+                <TextInput
+                  size="xs"
+                  label="Chessnut Evo WebSocket"
+                  placeholder="wss://host.ts.net:8889 or ws://ip:8888"
+                  value={wsInput}
+                  onChange={(e) => setWsInput(e.currentTarget.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && wsInput.trim()) {
+                      void connect("ws", wsInput.trim());
+                    }
+                  }}
+                  style={{ flex: 1 }}
+                />
+                <Button
+                  size="xs"
+                  variant="light"
+                  leftSection={<IconWifi size={14} />}
+                  disabled={!wsSupported || !wsInput.trim()}
+                  onClick={() => void connect("ws", wsInput.trim())}
+                >
+                  Evo
+                </Button>
+              </Group>
+            </Stack>
+          )}
+
+          <Divider />
+
+          <Stack gap={6}>
+            <Switch
+              size="xs"
+              label="Board LEDs"
+              checked={prefs.ledsEnabled}
+              onChange={(e) =>
+                updatePrefs({ ledsEnabled: e.currentTarget.checked })
+              }
+            />
+            <Switch
+              size="xs"
+              label="Guide next mainline move"
+              checked={prefs.guideNextMove}
+              onChange={(e) =>
+                updatePrefs({ guideNextMove: e.currentTarget.checked })
+              }
+            />
+            <Switch
+              size="xs"
+              label="E-board audio cues"
+              checked={prefs.soundEnabled}
+              onChange={(e) =>
+                updatePrefs({ soundEnabled: e.currentTarget.checked })
+              }
+            />
+            <Switch
+              size="xs"
+              label="Flip physical board (Black bottom)"
+              checked={prefs.flipped}
+              onChange={(e) =>
+                updatePrefs({ flipped: e.currentTarget.checked })
+              }
+            />
+          </Stack>
+        </Stack>
+      </Popover.Dropdown>
+    </Popover>
+  );
+}

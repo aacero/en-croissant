@@ -1,13 +1,15 @@
 import { Box } from "@mantine/core";
 import { useElementSize, useForceUpdate } from "@mantine/hooks";
-import { type Move, makeUci, type NormalMove, parseSquare } from "chessops";
+import { type Move, makeUci, type NormalMove, parseSquare, parseUci } from "chessops";
 import { chessgroundDests, chessgroundMove } from "chessops/compat";
 import { parseFen } from "chessops/fen";
 import equal from "fast-deep-equal";
 import { useAtom, useAtomValue } from "jotai";
-import { useContext, useState } from "react";
+import { useCallback, useContext, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { Chessground } from "@/chessground/Chessground";
+import { useEboardTarget } from "@/eboard/EboardContext";
+import { moveHintSquares } from "@/eboard/reconciler";
 import {
   eraseDrawablesOnClickAtom,
   jumpToNextPuzzleAtom,
@@ -125,6 +127,65 @@ function PuzzleBoard({
 
   const { ref: parentRef, height: parentHeight } = useElementSize();
 
+  const checkMoveRef = useRef(checkMove);
+  checkMoveRef.current = checkMove;
+
+  const canAcceptPuzzleMove = Boolean(
+    puzzle &&
+      equal(position, Array(currentMove).fill(0)) &&
+      (puzzle.completion === "incomplete" || puzzle.completion === "incorrect"),
+  );
+  const nextPuzzleUci = puzzle?.moves[currentMove];
+
+  const handleEboardMove = useCallback((uci: string) => {
+    const parsed = parseUci(uci);
+    if (parsed && "from" in parsed) {
+      void checkMoveRef.current(parsed);
+    }
+  }, []);
+
+  const noopTakeback = useCallback(() => {}, []);
+
+  const eboard = useEboardTarget(
+    puzzle
+      ? {
+          positionKey: `puzzle:${currentPuzzle}:${position.join(".")}:${currentNode.fen}`,
+          currentFen: currentNode.fen,
+          parentFen: null,
+          nextMainlineUci: nextPuzzleUci,
+          quizColor: orientation,
+          quizMode: canAcceptPuzzleMove,
+          allowMoves: canAcceptPuzzleMove,
+          allowTakeback: false,
+          onBoardMove: handleEboardMove,
+          onBoardTakeback: noopTakeback,
+        }
+      : null,
+  );
+
+  const effectiveShapes = useMemo(() => {
+    let list = boardShapes;
+    if (eboard?.quizHintRevealed && nextPuzzleUci) {
+      const hintSquares = moveHintSquares(nextPuzzleUci, currentNode.fen);
+      if (hintSquares.length === 2) {
+        list = list.concat({
+          orig: hintSquares[0],
+          dest: hintSquares[1],
+          brush: "green",
+        });
+      }
+    }
+    if (eboard?.status.state === "connected" && eboard.syncState.kind === "mismatch") {
+      list = list.concat(
+        eboard.syncState.diffSquares.map((sq) => ({
+          orig: sq,
+          brush: "yellow",
+        })),
+      );
+    }
+    return list;
+  }, [boardShapes, eboard?.quizHintRevealed, eboard?.status.state, eboard?.syncState, nextPuzzleUci, currentNode.fen]);
+
   return (
     <Box w="100%" h="100%" ref={parentRef}>
       <Box
@@ -158,7 +219,7 @@ function PuzzleBoard({
           drawable={{
             enabled: true,
             visible: true,
-            autoShapes: boardShapes,
+            autoShapes: effectiveShapes,
             onChange: (shapes) => {
               setShapes(shapes);
             },

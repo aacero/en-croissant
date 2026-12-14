@@ -11,7 +11,10 @@ import {
 } from "@tabler/icons-react";
 import { Link, useMatchRoute } from "@tanstack/react-router";
 import cx from "clsx";
+import { useAtomValue } from "jotai";
 import { useTranslation } from "react-i18next";
+import { nativeBarAtom } from "@/state/atoms";
+import { EboardMenu } from "./eboard/EboardMenu";
 import classes from "./Sidebar.module.css";
 
 interface NavbarLinkProps {
@@ -51,6 +54,10 @@ const linksdata = [
 
 export function SideBar() {
   const { t } = useTranslation();
+  const isNative = useAtomValue(nativeBarAtom);
+  const topBarHidden =
+    isNative ||
+    (import.meta.env.VITE_PLATFORM !== "win32" && import.meta.env.VITE_PLATFORM !== "linux");
 
   const links = linksdata.map((link) => (
     <NavbarLink {...link} label={t(`SideBar.${link.label}`)} key={link.label} />
@@ -64,7 +71,8 @@ export function SideBar() {
         </Stack>
       </AppShellSection>
       <AppShellSection>
-        <Stack justify="center" gap={0}>
+        <Stack justify="center" align="center" gap={4}>
+          {topBarHidden && <EboardMenu compact />}
           <NavbarLink icon={IconSettings} label={t("SideBar.Settings")} url="/settings" />
         </Stack>
       </AppShellSection>

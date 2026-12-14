@@ -14,15 +14,18 @@ import {
 } from "chessops";
 import { chessgroundDests, chessgroundMove } from "chessops/compat";
 import { makeFen, parseFen } from "chessops/fen";
-import { makeSan } from "chessops/san";
+import { makeSan, parseSan } from "chessops/san";
 import { useAtom, useAtomValue } from "jotai";
-import { memo, useCallback, useContext, useMemo, useState } from "react";
+import { memo, useCallback, useContext, useMemo, useRef, useState } from "react";
 import { useHotkeys } from "react-hotkeys-hook";
 import { useTranslation } from "react-i18next";
 import { match } from "ts-pattern";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { Chessground, type ChessgroundRef } from "@/chessground/Chessground";
+import { useEboardTarget } from "@/eboard/EboardContext";
+import { moveHintSquares } from "@/eboard/reconciler";
+import { getNodeAtPath } from "@/utils/treeReducer";
 import {
   autoPromoteAtom,
   bestMovesFamily,
@@ -81,6 +84,7 @@ interface ChessboardProps {
   practicing?: boolean;
   selectedPiece?: Piece | null;
   onMove?: (uci: string) => void;
+  onTakeback?: () => void;
   cgRef?: React.Ref<ChessgroundRef>;
   enablePremoves?: boolean;
 }
@@ -96,6 +100,7 @@ function Board({
   practicing,
   selectedPiece,
   onMove,
+  onTakeback,
   cgRef,
   enablePremoves = false,
 }: ChessboardProps) {
@@ -107,6 +112,7 @@ function Board({
 
   const root = useStore(store, (s) => s.root);
   const rootFen = useStore(store, (s) => s.root.fen);
+  const position = useStore(store, (s) => s.position);
   const moves = useStore(
     store,
     useShallow((s) => getVariationLine(s.root, s.position)),
@@ -342,6 +348,88 @@ function Board({
             .with("none", () => undefined)
             .exhaustive();
   }, [practiceLock, editingMode, movable, turn]);
+
+  // Register this active Board with the global Chessnut e-board controller.
+  const makeMoveRef = useRef(makeMove);
+  makeMoveRef.current = makeMove;
+
+  const parentFen = useMemo(() => {
+    if (position.length === 0) return null;
+    return getNodeAtPath(root, position.slice(0, -1))?.fen ?? null;
+  }, [root, position]);
+
+  const practiceCard = useMemo(
+    () => (practicing ? deck.positions.find((c) => c.fen === currentNode.fen) : undefined),
+    [practicing, deck.positions, currentNode.fen],
+  );
+
+  const nextMainlineUci = useMemo(() => {
+    if (practicing) {
+      if (!practiceCard || !pos) return undefined;
+      const parsed = parseSan(pos, practiceCard.answer);
+      return parsed ? makeUci(parsed) : undefined;
+    }
+    if (onMove) return undefined; // Play mode: do not guide moves
+    const nextMove = currentNode.children[0]?.move;
+    return nextMove ? makeUci(nextMove) : undefined;
+  }, [practicing, practiceCard, pos, onMove, currentNode.children]);
+
+  const canAcceptEboardMove =
+    !viewOnly &&
+    !editingMode &&
+    Boolean(movableColor) &&
+    (movableColor === "both" || movableColor === turn);
+
+  const canAcceptEboardTakeback =
+    !viewOnly && !editingMode && (Boolean(onTakeback) || (!disableVariations && !practicing));
+
+  const handleEboardMove = useCallback((uci: string) => {
+    const parsed = parseUci(uci);
+    if (parsed && "from" in parsed) {
+      void makeMoveRef.current(parsed);
+    }
+  }, []);
+
+  const handleEboardTakeback = useCallback(() => {
+    if (onTakeback) {
+      onTakeback();
+    } else if (!disableVariations && !practicing) {
+      goToPrevious();
+    }
+  }, [onTakeback, disableVariations, practicing, goToPrevious]);
+
+  const eboard = useEboardTarget({
+    positionKey: `${currentTab?.value ?? "board"}:${position.join(".")}:${currentNode.fen}`,
+    currentFen: currentNode.fen,
+    parentFen,
+    nextMainlineUci,
+    quizColor: practicing && practiceCard ? turn : null,
+    quizMode: Boolean(practicing && practiceCard),
+    allowMoves: canAcceptEboardMove,
+    allowTakeback: canAcceptEboardTakeback,
+    onBoardMove: handleEboardMove,
+    onBoardTakeback: handleEboardTakeback,
+  });
+
+  if (eboard?.quizHintRevealed && practicing && nextMainlineUci) {
+    const hintSquares = moveHintSquares(nextMainlineUci, currentNode.fen);
+    if (hintSquares.length === 2) {
+      shapes = shapes.concat({
+        orig: hintSquares[0],
+        dest: hintSquares[1],
+        brush: "green",
+      });
+    }
+  }
+
+  if (eboard?.status.state === "connected" && eboard.syncState.kind === "mismatch") {
+    shapes = shapes.concat(
+      eboard.syncState.diffSquares.map((sq) => ({
+        orig: sq,
+        brush: "yellow",
+      })),
+    );
+  }
 
   const theme = useMantineTheme();
   const color = ANNOTATION_INFO[currentNode.annotations[0]]?.color || "gray";

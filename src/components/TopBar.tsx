@@ -10,6 +10,7 @@ import {
 } from "@mantine/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useEffect, useState } from "react";
+import { EboardMenu } from "./eboard/EboardMenu";
 import classes from "./TopBar.module.css";
 
 const appWindow = getCurrentWebviewWindow();
@@ -168,26 +169,29 @@ function TopBar({ menuActions }: { menuActions: MenuGroup[] }) {
           </Group>
         </Group>
       </Box>
-      {import.meta.env.VITE_WEB_MODE !== "1" && (
-        <Box>
-          <Group gap={0} data-tauri-drag-region>
-            <Center h="2.25rem" w={45} onClick={() => appWindow.minimize()} className={classes.icon}>
-              <IconMinimize />
-            </Center>
-            <Center
-              h="2.25rem"
-              w={45}
-              onClick={() => appWindow.toggleMaximize()}
-              className={classes.icon}
-            >
-              {isMaximized ? <IconMaximize /> : <IconSquare />}
-            </Center>
-            <Center h="2.25rem" w={45} onClick={() => appWindow.close()} className={classes.close}>
-              <IconX />
-            </Center>
-          </Group>
-        </Box>
-      )}
+      <Group gap="xs" pr={import.meta.env.VITE_WEB_MODE === "1" ? "sm" : 0}>
+        <EboardMenu />
+        {import.meta.env.VITE_WEB_MODE !== "1" && (
+          <Box>
+            <Group gap={0} data-tauri-drag-region>
+              <Center h="2.25rem" w={45} onClick={() => appWindow.minimize()} className={classes.icon}>
+                <IconMinimize />
+              </Center>
+              <Center
+                h="2.25rem"
+                w={45}
+                onClick={() => appWindow.toggleMaximize()}
+                className={classes.icon}
+              >
+                {isMaximized ? <IconMaximize /> : <IconSquare />}
+              </Center>
+              <Center h="2.25rem" w={45} onClick={() => appWindow.close()} className={classes.close}>
+                <IconX />
+              </Center>
+            </Group>
+          </Box>
+        )}
+      </Group>
     </Group>
   );
 }

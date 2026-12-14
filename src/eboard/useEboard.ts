@@ -1,0 +1,652 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { Key } from "@lichess-org/chessground/types";
+import { ChessnutBleAdapter, ChessnutUsbAdapter } from "./chessnut";
+import { ChessnutEvoAdapter } from "./chessnutEvo";
+import {
+  diffPlacements,
+  extractPlacement,
+  isOnlySideKingLifted,
+  isPotentialCastleRookMove,
+  moveHintSquares,
+  reconcileBoardPlacement,
+} from "./reconciler";
+import { playAlertCue, playHintCue, playMoveCue, playSyncCue } from "./sound";
+import type {
+  EboardAdapter,
+  EboardLedTone,
+  EboardStatus,
+  EboardTransport,
+} from "./types";
+
+export interface EboardPrefs {
+  ledsEnabled: boolean;
+  guideNextMove: boolean;
+  flipped: boolean;
+  soundEnabled: boolean;
+  evoWsUrl: string;
+}
+
+const PREFS_STORAGE_KEY = "en-croissant-eboard-prefs-v1";
+
+const DEFAULT_PREFS: EboardPrefs = {
+  ledsEnabled: true,
+  guideNextMove: false,
+  flipped: false,
+  soundEnabled: true,
+  evoWsUrl: "",
+};
+
+function loadPrefs(): EboardPrefs {
+  try {
+    const raw = localStorage.getItem(PREFS_STORAGE_KEY);
+    if (!raw) return DEFAULT_PREFS;
+    const parsed = JSON.parse(raw) as Partial<EboardPrefs>;
+    return {
+      ledsEnabled: parsed.ledsEnabled ?? DEFAULT_PREFS.ledsEnabled,
+      guideNextMove: parsed.guideNextMove ?? DEFAULT_PREFS.guideNextMove,
+      flipped: parsed.flipped ?? DEFAULT_PREFS.flipped,
+      soundEnabled: parsed.soundEnabled ?? DEFAULT_PREFS.soundEnabled,
+      evoWsUrl:
+        typeof parsed.evoWsUrl === "string"
+          ? parsed.evoWsUrl.trim()
+          : DEFAULT_PREFS.evoWsUrl,
+    };
+  } catch {
+    return DEFAULT_PREFS;
+  }
+}
+
+export type EboardSyncState =
+  | { kind: "idle" }
+  | { kind: "synced" }
+  | { kind: "mismatch"; diffSquares: Key[] };
+
+export interface UseEboardOptions {
+  /** Unique identifier for the current game + cursor node (changes on game load or navigation) */
+  positionKey: string;
+  currentFen: string;
+  parentFen: string | null;
+  nextMainlineUci?: string;
+  /** The side the user is guessing for in Quiz mode (independent of board display flip) */
+  quizColor: "white" | "black" | null;
+  quizMode: boolean;
+  /** Whether physical moves should currently be accepted (false during engine turn / viewOnly) */
+  allowMoves?: boolean;
+  /** Whether physical takebacks should currently be accepted */
+  allowTakeback?: boolean;
+  onBoardMove: (uci: string) => void;
+  onBoardTakeback: () => void;
+}
+
+export interface UseEboardResult {
+  status: EboardStatus;
+  syncState: EboardSyncState;
+  prefs: EboardPrefs;
+  usbSupported: boolean;
+  bleSupported: boolean;
+  wsSupported: boolean;
+  quizHintRevealed: boolean;
+  revealQuizHint: () => void;
+  connect: (transport: EboardTransport, wsUrl?: string) => Promise<void>;
+  disconnect: () => Promise<void>;
+  updatePrefs: (patch: Partial<EboardPrefs>) => void;
+}
+
+const MOVE_DEBOUNCE_MS = 180;
+const CASTLE_ROOK_DEFER_MS = 1200;
+const MISMATCH_DEBOUNCE_MS = 450;
+const KING_LIFT_HINT_MS = 1000;
+
+function turnColorFromFen(fen: string): "white" | "black" {
+  return fen.trim().split(/\s+/)[1] === "b" ? "black" : "white";
+}
+
+export function useEboard({
+  positionKey,
+  currentFen,
+  parentFen,
+  nextMainlineUci,
+  quizColor,
+  quizMode,
+  allowMoves = true,
+  allowTakeback = true,
+  onBoardMove,
+  onBoardTakeback,
+}: UseEboardOptions): UseEboardResult {
+  const [status, setStatus] = useState<EboardStatus>({ state: "disconnected" });
+  const [syncState, setSyncState] = useState<EboardSyncState>({ kind: "idle" });
+  const [prefs, setPrefs] = useState<EboardPrefs>(() => loadPrefs());
+  const [quizHintRevealed, setQuizHintRevealed] = useState(false);
+
+  const usbAdapterRef = useRef<ChessnutUsbAdapter | null>(null);
+  const bleAdapterRef = useRef<ChessnutBleAdapter | null>(null);
+  const evoAdapterRef = useRef<ChessnutEvoAdapter | null>(null);
+  const activeAdapterRef = useRef<EboardAdapter | null>(null);
+
+  if (!usbAdapterRef.current) usbAdapterRef.current = new ChessnutUsbAdapter();
+  if (!bleAdapterRef.current) bleAdapterRef.current = new ChessnutBleAdapter();
+  if (!evoAdapterRef.current) evoAdapterRef.current = new ChessnutEvoAdapter();
+
+  const usbSupported = usbAdapterRef.current.isSupported();
+  const bleSupported = bleAdapterRef.current.isSupported();
+  const wsSupported = evoAdapterRef.current.isSupported();
+
+  // Keep latest values in refs for async hardware callbacks
+  const positionKeyRef = useRef(positionKey);
+  positionKeyRef.current = positionKey;
+  const currentFenRef = useRef(currentFen);
+  currentFenRef.current = currentFen;
+  const parentFenRef = useRef(parentFen);
+  parentFenRef.current = parentFen;
+  const nextMainlineUciRef = useRef(nextMainlineUci);
+  nextMainlineUciRef.current = nextMainlineUci;
+  const quizColorRef = useRef(quizColor);
+  quizColorRef.current = quizColor;
+  const quizModeRef = useRef(quizMode);
+  quizModeRef.current = quizMode;
+  const allowMovesRef = useRef(allowMoves);
+  allowMovesRef.current = allowMoves;
+  const allowTakebackRef = useRef(allowTakeback);
+  allowTakebackRef.current = allowTakeback;
+  const prefsRef = useRef(prefs);
+  prefsRef.current = prefs;
+  const onBoardMoveRef = useRef(onBoardMove);
+  onBoardMoveRef.current = onBoardMove;
+  const onBoardTakebackRef = useRef(onBoardTakeback);
+  onBoardTakebackRef.current = onBoardTakeback;
+
+  // Monotonic attempt token invalidated immediately on connect(), disconnect(), and unmount
+  const attemptIdRef = useRef(0);
+  const lastPlacementRef = useRef<string | null>(null);
+  const moveTimerRef = useRef<number | null>(null);
+  const mismatchTimerRef = useRef<number | null>(null);
+  const kingLiftTimerRef = useRef<number | null>(null);
+  const quizHintRevealedRef = useRef(false);
+  // Require the physical board to match the screen at least once per connection
+  // before accepting moves or takebacks (prevents an old position on the board
+  // from immediately entering a move or takeback on connect).
+  const hasInitialSyncRef = useRef(false);
+  const wasSyncedRef = useRef(false);
+  const lastQueuedLedKeyRef = useRef<string>("");
+  const ledWriteSeqRef = useRef(0);
+  const teardownPromiseRef = useRef<Promise<void>>(Promise.resolve());
+
+  const pushLeds = useCallback(
+    (squares: readonly Key[], tone: EboardLedTone = "mismatch") => {
+      const adapter = activeAdapterRef.current;
+      if (!adapter) return;
+      const myAttempt = attemptIdRef.current;
+      const effective = prefsRef.current.ledsEnabled ? squares : [];
+      const key = `${prefsRef.current.flipped ? "1" : "0"}:${tone}:${effective.join(",")}`;
+      if (key === lastQueuedLedKeyRef.current) return;
+
+      const seq = ++ledWriteSeqRef.current;
+      lastQueuedLedKeyRef.current = key;
+      adapter
+        .setLeds(effective, prefsRef.current.flipped, tone)
+        .catch(() => {
+          if (
+            attemptIdRef.current === myAttempt &&
+            ledWriteSeqRef.current === seq
+          ) {
+            lastQueuedLedKeyRef.current = "";
+          }
+        });
+    },
+    []
+  );
+
+  const clearTimers = useCallback(() => {
+    if (moveTimerRef.current !== null) {
+      window.clearTimeout(moveTimerRef.current);
+      moveTimerRef.current = null;
+    }
+    if (mismatchTimerRef.current !== null) {
+      window.clearTimeout(mismatchTimerRef.current);
+      mismatchTimerRef.current = null;
+    }
+    if (kingLiftTimerRef.current !== null) {
+      window.clearTimeout(kingLiftTimerRef.current);
+      kingLiftTimerRef.current = null;
+    }
+  }, []);
+
+  const isPlayersTurnInQuiz = useCallback((): boolean => {
+    return (
+      quizModeRef.current &&
+      quizColorRef.current !== null &&
+      turnColorFromFen(currentFenRef.current) === quizColorRef.current
+    );
+  }, []);
+
+  const updateSyncedLeds = useCallback(() => {
+    const p = prefsRef.current;
+    const nextUci = nextMainlineUciRef.current;
+    const playersTurn = isPlayersTurnInQuiz();
+    // In Quiz mode, keep LEDs off on the player's side (quizColor) until they
+    // explicitly request a hint (king-lift gesture or Hint button), while still
+    // guiding the opponent's replies automatically when Guide Next Move is on.
+    const shouldShowGuide =
+      Boolean(nextUci) &&
+      (quizHintRevealedRef.current || (p.guideNextMove && !playersTurn));
+    if (shouldShowGuide && nextUci) {
+      pushLeds(moveHintSquares(nextUci, currentFenRef.current), "guide");
+      return;
+    }
+    pushLeds([], "guide");
+  }, [isPlayersTurnInQuiz, pushLeds]);
+
+  const revealQuizHint = useCallback(() => {
+    if (!quizModeRef.current) return;
+    const nextUci = nextMainlineUciRef.current;
+    if (!nextUci) return;
+    if (quizHintRevealedRef.current) return;
+    if (kingLiftTimerRef.current !== null) {
+      window.clearTimeout(kingLiftTimerRef.current);
+      kingLiftTimerRef.current = null;
+    }
+    quizHintRevealedRef.current = true;
+    setQuizHintRevealed(true);
+    if (prefsRef.current.soundEnabled) {
+      playHintCue();
+    }
+    if (activeAdapterRef.current) {
+      pushLeds(moveHintSquares(nextUci, currentFenRef.current), "guide");
+    }
+  }, [pushLeds]);
+
+  const handlePhysicalPlacement = useCallback(
+    (attemptId: number, placement: string) => {
+      if (attemptIdRef.current !== attemptId) return;
+      lastPlacementRef.current = placement;
+      clearTimers();
+
+      const scheduledPosKey = positionKeyRef.current;
+      const screenPlacement = extractPlacement(currentFenRef.current);
+
+      // Immediate check for exact sync so LEDs respond snappily when pieces land
+      if (placement === screenPlacement) {
+        if (!wasSyncedRef.current && prefsRef.current.soundEnabled) {
+          playSyncCue();
+        }
+        hasInitialSyncRef.current = true;
+        wasSyncedRef.current = true;
+        setSyncState({ kind: "synced" });
+        updateSyncedLeds();
+        return;
+      }
+
+      // Until the newly connected board has matched the screen at least once,
+      // only report out-of-sync squares — never interpret a stale physical
+      // position as a fresh move or takeback.
+      if (!hasInitialSyncRef.current) {
+        const diffs = diffPlacements(placement, screenPlacement);
+        wasSyncedRef.current = false;
+        setSyncState({ kind: "mismatch", diffSquares: diffs });
+        pushLeds(diffs);
+        return;
+      }
+
+      // Quiz mode "I give up!" gesture: lifting only the player's own king and
+      // holding it off the board for KING_LIFT_HINT_MS reveals the next move's
+      // LEDs (and on-screen hint arrow) without triggering a mismatch alert.
+      if (
+        wasSyncedRef.current &&
+        isPlayersTurnInQuiz() &&
+        quizColorRef.current !== null &&
+        nextMainlineUciRef.current &&
+        isOnlySideKingLifted(
+          placement,
+          currentFenRef.current,
+          quizColorRef.current
+        )
+      ) {
+        if (quizHintRevealedRef.current) {
+          pushLeds(
+            moveHintSquares(nextMainlineUciRef.current, currentFenRef.current),
+            "guide"
+          );
+          return;
+        }
+        kingLiftTimerRef.current = window.setTimeout(() => {
+          kingLiftTimerRef.current = null;
+          if (attemptIdRef.current !== attemptId) return;
+          if (positionKeyRef.current !== scheduledPosKey) return;
+          const settled = lastPlacementRef.current;
+          if (
+            !settled ||
+            !isPlayersTurnInQuiz() ||
+            quizColorRef.current === null ||
+            !nextMainlineUciRef.current
+          ) {
+            return;
+          }
+          if (
+            isOnlySideKingLifted(
+              settled,
+              currentFenRef.current,
+              quizColorRef.current
+            )
+          ) {
+            revealQuizHint();
+          }
+        }, KING_LIFT_HINT_MS);
+        return;
+      }
+
+      const scheduleMismatch = () => {
+        mismatchTimerRef.current = window.setTimeout(() => {
+          mismatchTimerRef.current = null;
+          if (attemptIdRef.current !== attemptId) return;
+          const settled = lastPlacementRef.current;
+          if (!settled) return;
+          const diffs = diffPlacements(
+            settled,
+            extractPlacement(currentFenRef.current)
+          );
+          if (diffs.length === 0) {
+            wasSyncedRef.current = true;
+            setSyncState({ kind: "synced" });
+            updateSyncedLeds();
+          } else {
+            if (wasSyncedRef.current && prefsRef.current.soundEnabled) {
+              playAlertCue();
+            }
+            wasSyncedRef.current = false;
+            setSyncState({ kind: "mismatch", diffSquares: diffs });
+            pushLeds(diffs);
+          }
+        }, MISMATCH_DEBOUNCE_MS);
+      };
+
+      const evaluateCandidate = (allowCastleRookCommit: boolean) => {
+        if (attemptIdRef.current !== attemptId) return;
+        if (positionKeyRef.current !== scheduledPosKey) return;
+        const latest = lastPlacementRef.current;
+        if (!latest) return;
+
+        const res = reconcileBoardPlacement(
+          latest,
+          currentFenRef.current,
+          parentFenRef.current
+        );
+
+        if (res.kind === "synced") {
+          wasSyncedRef.current = true;
+          setSyncState({ kind: "synced" });
+          updateSyncedLeds();
+          return;
+        }
+
+        if (res.kind === "move" && allowMovesRef.current) {
+          // If the player moved a castling rook onto f1/d1/f8/d8 first while
+          // castling is legal, give them extra time to finish moving the king
+          // before committing it as a plain rook move.
+          if (
+            !allowCastleRookCommit &&
+            isPotentialCastleRookMove(currentFenRef.current, res.uci)
+          ) {
+            moveTimerRef.current = window.setTimeout(() => {
+              moveTimerRef.current = null;
+              evaluateCandidate(true);
+            }, CASTLE_ROOK_DEFER_MS);
+            return;
+          }
+          wasSyncedRef.current = true;
+          setSyncState({ kind: "synced" });
+          if (prefsRef.current.soundEnabled) playMoveCue();
+          onBoardMoveRef.current(res.uci);
+          return;
+        }
+
+        if (res.kind === "takeback" && allowTakebackRef.current) {
+          wasSyncedRef.current = true;
+          setSyncState({ kind: "synced" });
+          if (prefsRef.current.soundEnabled) playMoveCue();
+          onBoardTakebackRef.current();
+          return;
+        }
+
+        scheduleMismatch();
+      };
+
+      moveTimerRef.current = window.setTimeout(() => {
+        moveTimerRef.current = null;
+        evaluateCandidate(false);
+      }, MOVE_DEBOUNCE_MS);
+    },
+    [clearTimers, isPlayersTurnInQuiz, pushLeds, revealQuizHint, updateSyncedLeds]
+  );
+
+  // Reset any revealed Quiz hint and cancel any pending king-lift timer whenever
+  // the position, Quiz mode, or Quiz side changes.
+  useEffect(() => {
+    if (kingLiftTimerRef.current !== null) {
+      window.clearTimeout(kingLiftTimerRef.current);
+      kingLiftTimerRef.current = null;
+    }
+    quizHintRevealedRef.current = false;
+    setQuizHintRevealed(false);
+  }, [positionKey, quizMode, quizColor]);
+
+  // Cancel any pending move timers and re-evaluate sync/LEDs when the
+  // connection state or on-screen chess position changes.
+  useEffect(() => {
+    clearTimers();
+    quizHintRevealedRef.current = false;
+    setQuizHintRevealed(false);
+    if (status.state !== "connected") return;
+    const boardPlacement = lastPlacementRef.current;
+    if (!boardPlacement) return;
+
+    const screenPlacement = extractPlacement(currentFen);
+    if (boardPlacement === screenPlacement) {
+      hasInitialSyncRef.current = true;
+      wasSyncedRef.current = true;
+      setSyncState({ kind: "synced" });
+      updateSyncedLeds();
+    } else {
+      wasSyncedRef.current = false;
+      const diffs = diffPlacements(boardPlacement, screenPlacement);
+      setSyncState({ kind: "mismatch", diffSquares: diffs });
+      pushLeds(diffs);
+    }
+  }, [
+    status.state,
+    positionKey,
+    currentFen,
+    clearTimers,
+    pushLeds,
+    updateSyncedLeds,
+  ]);
+
+  // Refresh LEDs when UI/guide preferences or Quiz mode change without
+  // canceling an in-flight physical move debounce timer.
+  useEffect(() => {
+    if (status.state !== "connected") return;
+    if (moveTimerRef.current !== null || kingLiftTimerRef.current !== null) {
+      return;
+    }
+    const boardPlacement = lastPlacementRef.current;
+    if (!boardPlacement) return;
+
+    const screenPlacement = extractPlacement(currentFenRef.current);
+    if (boardPlacement === screenPlacement) {
+      updateSyncedLeds();
+    } else if (
+      quizHintRevealedRef.current &&
+      isPlayersTurnInQuiz() &&
+      quizColorRef.current !== null &&
+      nextMainlineUciRef.current &&
+      isOnlySideKingLifted(
+        boardPlacement,
+        currentFenRef.current,
+        quizColorRef.current
+      )
+    ) {
+      pushLeds(
+        moveHintSquares(nextMainlineUciRef.current, currentFenRef.current),
+        "guide"
+      );
+    } else {
+      const diffs = diffPlacements(boardPlacement, screenPlacement);
+      pushLeds(diffs);
+    }
+  }, [
+    status.state,
+    nextMainlineUci,
+    quizColor,
+    quizMode,
+    quizHintRevealed,
+    prefs.ledsEnabled,
+    prefs.guideNextMove,
+    prefs.flipped,
+    isPlayersTurnInQuiz,
+    pushLeds,
+    updateSyncedLeds,
+  ]);
+
+  // Persist preferences
+  useEffect(() => {
+    try {
+      localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
+    } catch {
+      // ignore storage errors
+    }
+  }, [prefs]);
+
+  // Notify active adapter only when physical orientation actually changes
+  useEffect(() => {
+    activeAdapterRef.current?.setFlipped(prefs.flipped);
+  }, [prefs.flipped]);
+
+  const teardownActiveAdapter = useCallback(async () => {
+    clearTimers();
+    const adapter = activeAdapterRef.current;
+    activeAdapterRef.current = null;
+    lastPlacementRef.current = null;
+    lastQueuedLedKeyRef.current = "";
+    ledWriteSeqRef.current++;
+    hasInitialSyncRef.current = false;
+    wasSyncedRef.current = false;
+    quizHintRevealedRef.current = false;
+    setQuizHintRevealed(false);
+    setSyncState({ kind: "idle" });
+    const prevTeardown = teardownPromiseRef.current;
+    const nextTeardown = prevTeardown
+      .catch(() => {})
+      .then(async () => {
+        if (adapter) {
+          await adapter.disconnect().catch(() => {});
+        }
+      });
+    teardownPromiseRef.current = nextTeardown;
+    await nextTeardown;
+  }, [clearTimers]);
+
+  const disconnect = useCallback(async () => {
+    const myAttempt = ++attemptIdRef.current;
+    setStatus({ state: "disconnected" });
+    await teardownActiveAdapter();
+    if (attemptIdRef.current !== myAttempt) return;
+    setStatus({ state: "disconnected" });
+  }, [teardownActiveAdapter]);
+
+  const connect = useCallback(
+    async (transport: EboardTransport, wsUrl?: string) => {
+      const myAttempt = ++attemptIdRef.current;
+      setStatus({ state: "connecting", transport });
+      await teardownActiveAdapter();
+      if (attemptIdRef.current !== myAttempt) return;
+
+      let adapter: EboardAdapter;
+      if (transport === "usb") {
+        adapter = usbAdapterRef.current!;
+      } else if (transport === "ble") {
+        adapter = bleAdapterRef.current!;
+      } else {
+        const targetUrl =
+          wsUrl !== undefined ? wsUrl.trim() : prefsRef.current.evoWsUrl;
+        if (targetUrl && targetUrl !== prefsRef.current.evoWsUrl) {
+          setPrefs((prev) => ({ ...prev, evoWsUrl: targetUrl }));
+        }
+        evoAdapterRef.current!.setUrl(targetUrl);
+        adapter = evoAdapterRef.current!;
+      }
+      adapter.setFlipped(prefsRef.current.flipped);
+      activeAdapterRef.current = adapter;
+      lastQueuedLedKeyRef.current = "";
+      ledWriteSeqRef.current++;
+
+      try {
+        await adapter.connect({
+          onBoardPlacement: (placement) =>
+            handlePhysicalPlacement(myAttempt, placement),
+          onStatus: (nextStatus) => {
+            if (attemptIdRef.current !== myAttempt) return;
+            setStatus(nextStatus);
+            if (
+              nextStatus.state === "disconnected" ||
+              nextStatus.state === "error"
+            ) {
+              clearTimers();
+              lastPlacementRef.current = null;
+              lastQueuedLedKeyRef.current = "";
+              ledWriteSeqRef.current++;
+              hasInitialSyncRef.current = false;
+              wasSyncedRef.current = false;
+              setSyncState({ kind: "idle" });
+              if (activeAdapterRef.current === adapter) {
+                activeAdapterRef.current = null;
+              }
+            }
+          },
+        });
+      } catch (err) {
+        if (attemptIdRef.current !== myAttempt) return;
+        if (activeAdapterRef.current === adapter) {
+          activeAdapterRef.current = null;
+        }
+        if (
+          err instanceof Error &&
+          (err.name === "NotFoundError" || err.name === "AbortError")
+        ) {
+          setStatus({ state: "disconnected" });
+          return;
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        setStatus({ state: "error", transport, error: msg });
+      }
+    },
+    [clearTimers, handlePhysicalPlacement, teardownActiveAdapter]
+  );
+
+  const updatePrefs = useCallback((patch: Partial<EboardPrefs>) => {
+    setPrefs((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  // Invalidate attempt immediately and cleanly disconnect on unmount
+  useEffect(() => {
+    return () => {
+      attemptIdRef.current++;
+      clearTimers();
+      const adapter = activeAdapterRef.current;
+      activeAdapterRef.current = null;
+      adapter?.disconnect().catch(() => {});
+    };
+  }, [clearTimers]);
+
+  return {
+    status,
+    syncState,
+    prefs,
+    usbSupported,
+    bleSupported,
+    wsSupported,
+    quizHintRevealed,
+    revealQuizHint,
+    connect,
+    disconnect,
+    updatePrefs,
+  };
+}

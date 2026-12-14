@@ -52,6 +52,7 @@ import "mantine-datatable/styles.css";
 
 import "@/styles/global.css";
 
+import { EboardProvider } from "./eboard/EboardContext";
 import { commands } from "./bindings";
 import { handleDeepLink, openCommandLineFile } from "./utils/launch";
 
@@ -329,8 +330,10 @@ export default function App() {
         theme={theme}
       >
         <ContextMenuProvider>
-          <Notifications pauseResetOnHover="notification" />
-          <RouterProvider router={router} />
+          <EboardProvider>
+            <Notifications pauseResetOnHover="notification" />
+            <RouterProvider router={router} />
+          </EboardProvider>
         </ContextMenuProvider>
       </MantineProvider>
     </DndProvider>
