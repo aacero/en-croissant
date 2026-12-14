@@ -409,9 +409,10 @@ pub async fn invoke_command(
                 Ok(a) => a,
                 Err(r) => return r,
             };
-            let path = match read_path(guard, &a.path) {
+            let raw = std::path::Path::new(&a.path);
+            let path = match guard.validate_read(raw).or_else(|_| guard.validate_engine(raw)) {
                 Ok(p) => path_to_string(p),
-                Err(r) => return r,
+                Err(r) => return path_err(r),
             };
             result_resp(app_fs::file_exists(path).await)
         }
