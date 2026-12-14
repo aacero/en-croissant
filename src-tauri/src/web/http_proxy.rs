@@ -77,34 +77,39 @@ pub fn validate_proxy_url(raw: &str) -> Result<reqwest::Url, String> {
     Ok(url)
 }
 
-pub async fn http_proxy(Json(req): Json<HttpProxyRequest>) -> Response {
-    let url = match validate_proxy_url(&req.url) {
-        Ok(u) => u,
-        Err(msg) => return (StatusCode::FORBIDDEN, Json(json!({ "error": msg }))).into_response(),
-    };
+const MAX_REDIRECTS: usize = 5;
 
-    // Resolve DNS and verify none of the target IPs are private/loopback/tailnet.
+async fn validate_url_and_dns(raw: &str) -> Result<reqwest::Url, (StatusCode, String)> {
+    let url = validate_proxy_url(raw).map_err(|msg| (StatusCode::FORBIDDEN, msg))?;
     let host = url.host_str().unwrap_or_default();
     let port = url.port_or_known_default().unwrap_or(443);
-    let addrs = match tokio::net::lookup_host((host, port)).await {
-        Ok(iter) => iter.collect::<Vec<_>>(),
-        Err(e) => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({ "error": format!("DNS lookup failed: {e}") })),
-            )
-                .into_response()
-        }
-    };
+    let addrs = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("DNS lookup failed: {e}")))?
+        .collect::<Vec<_>>();
     if addrs.is_empty() || addrs.iter().any(|addr| is_forbidden_ip(addr.ip())) {
-        return (
+        return Err((
             StatusCode::FORBIDDEN,
-            Json(json!({ "error": "Resolved address is private or forbidden" })),
-        )
-            .into_response();
+            "Resolved address is private or forbidden".to_string(),
+        ));
     }
+    Ok(url)
+}
 
-    let method = match reqwest::Method::from_bytes(req.method.to_ascii_uppercase().as_bytes()) {
+fn resolve_redirect_url(base: &reqwest::Url, location: &str) -> Result<reqwest::Url, String> {
+    let joined = base
+        .join(location)
+        .map_err(|e| format!("Invalid redirect location: {e}"))?;
+    validate_proxy_url(joined.as_str())
+}
+
+pub async fn http_proxy(Json(req): Json<HttpProxyRequest>) -> Response {
+    let mut current_url = match validate_url_and_dns(&req.url).await {
+        Ok(u) => u,
+        Err((status, msg)) => return (status, Json(json!({ "error": msg }))).into_response(),
+    };
+
+    let mut method = match reqwest::Method::from_bytes(req.method.to_ascii_uppercase().as_bytes()) {
         Ok(m) if matches!(m, reqwest::Method::GET | reqwest::Method::POST | reqwest::Method::HEAD) => m,
         _ => {
             return (
@@ -115,7 +120,8 @@ pub async fn http_proxy(Json(req): Json<HttpProxyRequest>) -> Response {
         }
     };
 
-    // Disable automatic redirects so a remote 302 cannot pivot to a private IP.
+    // Disable automatic redirects and validate every hop manually so a remote
+    // 301/302 cannot pivot to a private IP, loopback, or tailnet host.
     let client = match reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(30))
@@ -131,50 +137,99 @@ pub async fn http_proxy(Json(req): Json<HttpProxyRequest>) -> Response {
         }
     };
 
-    let mut builder = client.request(method, url);
-    for (k, v) in &req.headers {
-        let lower = k.to_ascii_lowercase();
-        if matches!(lower.as_str(), "host" | "connection" | "content-length") {
-            continue;
-        }
-        builder = builder.header(k.as_str(), v.as_str());
-    }
-    if let Some(body) = req.body {
-        builder = builder.body(body);
-    }
+    let initial_host = current_url.host_str().unwrap_or_default().to_ascii_lowercase();
+    let mut body_opt = req.body;
 
-    match builder.send().await {
-        Ok(res) => {
-            let status = res.status().as_u16();
-            let mut headers = HashMap::new();
-            for (k, v) in res.headers() {
-                if let Ok(val) = v.to_str() {
-                    headers.insert(k.as_str().to_string(), val.to_string());
+    for hop in 0..=MAX_REDIRECTS {
+        let current_host = current_url.host_str().unwrap_or_default().to_ascii_lowercase();
+        let same_host = current_host == initial_host;
+
+        let mut builder = client.request(method.clone(), current_url.clone());
+        for (k, v) in &req.headers {
+            let lower = k.to_ascii_lowercase();
+            if matches!(lower.as_str(), "host" | "connection" | "content-length") {
+                continue;
+            }
+            if !same_host && matches!(lower.as_str(), "authorization" | "cookie") {
+                continue;
+            }
+            builder = builder.header(k.as_str(), v.as_str());
+        }
+        if let Some(ref body) = body_opt {
+            builder = builder.body(body.clone());
+        }
+
+        let res = match builder.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({ "error": format!("Upstream request failed: {e}") })),
+                )
+                    .into_response()
+            }
+        };
+
+        let status = res.status().as_u16();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            if let Some(loc_val) = res.headers().get(reqwest::header::LOCATION) {
+                if let Ok(loc_str) = loc_val.to_str() {
+                    if hop == MAX_REDIRECTS {
+                        return (
+                            StatusCode::BAD_GATEWAY,
+                            Json(json!({ "error": "Too many redirects" })),
+                        )
+                            .into_response();
+                    }
+                    let next_url = match resolve_redirect_url(&current_url, loc_str) {
+                        Ok(u) => u,
+                        Err(msg) => {
+                            return (StatusCode::FORBIDDEN, Json(json!({ "error": msg })))
+                                .into_response()
+                        }
+                    };
+                    current_url = match validate_url_and_dns(next_url.as_str()).await {
+                        Ok(u) => u,
+                        Err((st, msg)) => return (st, Json(json!({ "error": msg }))).into_response(),
+                    };
+                    if status == 303 || ((status == 301 || status == 302) && method == reqwest::Method::POST) {
+                        method = reqwest::Method::GET;
+                        body_opt = None;
+                    }
+                    continue;
                 }
             }
-            match res.text().await {
-                Ok(body) => (
-                    StatusCode::OK,
-                    Json(HttpProxyResponse {
-                        status,
-                        headers,
-                        body,
-                    }),
-                )
-                    .into_response(),
-                Err(e) => (
-                    StatusCode::BAD_GATEWAY,
-                    Json(json!({ "error": format!("Failed reading upstream body: {e}") })),
-                )
-                    .into_response(),
+        }
+
+        let mut headers = HashMap::new();
+        for (k, v) in res.headers() {
+            if let Ok(val) = v.to_str() {
+                headers.insert(k.as_str().to_string(), val.to_string());
             }
         }
-        Err(e) => (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({ "error": format!("Upstream request failed: {e}") })),
-        )
-            .into_response(),
+        return match res.text().await {
+            Ok(body) => (
+                StatusCode::OK,
+                Json(HttpProxyResponse {
+                    status,
+                    headers,
+                    body,
+                }),
+            )
+                .into_response(),
+            Err(e) => (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "error": format!("Failed reading upstream body: {e}") })),
+            )
+                .into_response(),
+        };
     }
+
+    (
+        StatusCode::BAD_GATEWAY,
+        Json(json!({ "error": "Too many redirects" })),
+    )
+        .into_response()
 }
 
 #[cfg(test)]
@@ -191,5 +246,20 @@ mod tests {
         assert!(validate_proxy_url("https://169.254.169.254/latest/meta-data").is_err());
         assert!(validate_proxy_url("https://palatka.tail39fd85.ts.net:8782/").is_err());
         assert!(validate_proxy_url("file:///etc/passwd").is_err());
+    }
+
+    #[test]
+    fn redirect_validation_allows_public_https_and_blocks_private_pivots() {
+        let base = reqwest::Url::parse("https://www.encroissant.org/puzzle_databases").unwrap();
+        let ok = resolve_redirect_url(&base, "https://encroissant.org/puzzle_databases").unwrap();
+        assert_eq!(ok.as_str(), "https://encroissant.org/puzzle_databases");
+
+        let rel = resolve_redirect_url(&base, "/v2/puzzle_databases").unwrap();
+        assert_eq!(rel.as_str(), "https://www.encroissant.org/v2/puzzle_databases");
+
+        assert!(resolve_redirect_url(&base, "http://encroissant.org/puzzle_databases").is_err());
+        assert!(resolve_redirect_url(&base, "https://127.0.0.1:8782/api/health").is_err());
+        assert!(resolve_redirect_url(&base, "https://100.64.0.1/").is_err());
+        assert!(resolve_redirect_url(&base, "https://palatka.tail39fd85.ts.net:8782/").is_err());
     }
 }
