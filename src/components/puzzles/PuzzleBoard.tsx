@@ -152,6 +152,7 @@ function PuzzleBoard({
           positionKey: `puzzle:${currentPuzzle}:${position.join(".")}:${currentNode.fen}`,
           currentFen: currentNode.fen,
           parentFen: null,
+          orientation,
           nextMainlineUci: nextPuzzleUci,
           quizColor: orientation,
           quizMode: canAcceptPuzzleMove,

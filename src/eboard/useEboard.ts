@@ -20,11 +20,12 @@ import type {
 } from "./types";
 
 export type AnalysisQuizMode = "off" | "white" | "black";
+export type PhysicalOrientation = "white" | "black" | "auto";
 
 export interface EboardPrefs {
   ledsEnabled: boolean;
   guideNextMove: boolean;
-  flipped: boolean;
+  orientation: PhysicalOrientation;
   soundEnabled: boolean;
   evoWsUrl: string;
   analysisQuiz: AnalysisQuizMode;
@@ -56,7 +57,7 @@ function wasEvoSessionActive(): boolean {
 const DEFAULT_PREFS: EboardPrefs = {
   ledsEnabled: true,
   guideNextMove: false,
-  flipped: false,
+  orientation: "white",
   soundEnabled: true,
   evoWsUrl: "",
   analysisQuiz: "off",
@@ -67,15 +68,26 @@ function parseAnalysisQuiz(val: unknown): AnalysisQuizMode {
   return "off";
 }
 
+function parseOrientation(
+  val: unknown,
+  legacyFlipped: unknown
+): PhysicalOrientation {
+  if (val === "white" || val === "black" || val === "auto") return val;
+  if (legacyFlipped === true) return "black";
+  return DEFAULT_PREFS.orientation;
+}
+
 function loadPrefs(): EboardPrefs {
   try {
     const raw = localStorage.getItem(PREFS_STORAGE_KEY);
     if (!raw) return DEFAULT_PREFS;
-    const parsed = JSON.parse(raw) as Partial<EboardPrefs>;
+    const parsed = JSON.parse(raw) as Partial<EboardPrefs> & {
+      flipped?: boolean;
+    };
     return {
       ledsEnabled: parsed.ledsEnabled ?? DEFAULT_PREFS.ledsEnabled,
       guideNextMove: parsed.guideNextMove ?? DEFAULT_PREFS.guideNextMove,
-      flipped: parsed.flipped ?? DEFAULT_PREFS.flipped,
+      orientation: parseOrientation(parsed.orientation, parsed.flipped),
       soundEnabled: parsed.soundEnabled ?? DEFAULT_PREFS.soundEnabled,
       evoWsUrl:
         typeof parsed.evoWsUrl === "string"
@@ -98,6 +110,7 @@ export interface UseEboardOptions {
   positionKey: string;
   currentFen: string;
   parentFen: string | null;
+  screenOrientation?: "white" | "black";
   nextMainlineUci?: string;
   /** The side the user is guessing for in Quiz mode (independent of board display flip) */
   quizColor: "white" | "black" | null;
@@ -114,6 +127,7 @@ export interface UseEboardResult {
   status: EboardStatus;
   syncState: EboardSyncState;
   prefs: EboardPrefs;
+  effectiveFlipped: boolean;
   usbSupported: boolean;
   bleSupported: boolean;
   wsSupported: boolean;
@@ -137,6 +151,7 @@ export function useEboard({
   positionKey,
   currentFen,
   parentFen,
+  screenOrientation = "white",
   nextMainlineUci,
   quizColor,
   quizMode,
@@ -180,6 +195,11 @@ export function useEboard({
   allowMovesRef.current = allowMoves;
   const allowTakebackRef = useRef(allowTakeback);
   allowTakebackRef.current = allowTakeback;
+  const effectiveFlipped =
+    prefs.orientation === "black" ||
+    (prefs.orientation === "auto" && screenOrientation === "black");
+  const effectiveFlippedRef = useRef(effectiveFlipped);
+  effectiveFlippedRef.current = effectiveFlipped;
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
   const onBoardMoveRef = useRef(onBoardMove);
@@ -210,13 +230,14 @@ export function useEboard({
       if (!adapter) return;
       const myAttempt = attemptIdRef.current;
       const effective = prefsRef.current.ledsEnabled ? squares : [];
-      const key = `${prefsRef.current.flipped ? "1" : "0"}:${tone}:${effective.join(",")}`;
+      const flipped = effectiveFlippedRef.current;
+      const key = `${flipped ? "1" : "0"}:${tone}:${effective.join(",")}`;
       if (key === lastQueuedLedKeyRef.current) return;
 
       const seq = ++ledWriteSeqRef.current;
       lastQueuedLedKeyRef.current = key;
       adapter
-        .setLeds(effective, prefsRef.current.flipped, tone)
+        .setLeds(effective, flipped, tone)
         .catch(() => {
           if (
             attemptIdRef.current === myAttempt &&
@@ -550,7 +571,7 @@ export function useEboard({
     quizHintRevealed,
     prefs.ledsEnabled,
     prefs.guideNextMove,
-    prefs.flipped,
+    effectiveFlipped,
     isPlayersTurnInQuiz,
     pushLeds,
     updateSyncedLeds,
@@ -565,10 +586,10 @@ export function useEboard({
     }
   }, [prefs]);
 
-  // Notify active adapter only when physical orientation actually changes
+  // Notify active adapter only when effective physical orientation actually changes
   useEffect(() => {
-    activeAdapterRef.current?.setFlipped(prefs.flipped);
-  }, [prefs.flipped]);
+    activeAdapterRef.current?.setFlipped(effectiveFlipped);
+  }, [effectiveFlipped]);
 
   const teardownActiveAdapter = useCallback(async () => {
     clearTimers();
@@ -625,7 +646,7 @@ export function useEboard({
         evoAdapterRef.current!.setUrl(targetUrl);
         adapter = evoAdapterRef.current!;
       }
-      adapter.setFlipped(prefsRef.current.flipped);
+      adapter.setFlipped(effectiveFlippedRef.current);
       activeAdapterRef.current = adapter;
       lastQueuedLedKeyRef.current = "";
       ledWriteSeqRef.current++;
@@ -726,6 +747,7 @@ export function useEboard({
     status,
     syncState,
     prefs,
+    effectiveFlipped,
     usbSupported,
     bleSupported,
     wsSupported,

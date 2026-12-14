@@ -28,7 +28,7 @@ import {
 } from "@tabler/icons-react";
 import { useState } from "react";
 import { useEboardContext } from "@/eboard/EboardContext";
-import type { AnalysisQuizMode } from "@/eboard/useEboard";
+import type { AnalysisQuizMode, PhysicalOrientation } from "@/eboard/useEboard";
 
 export function EboardMenu({ compact = false }: { compact?: boolean }) {
   const eboard = useEboardContext();
@@ -41,6 +41,7 @@ export function EboardMenu({ compact = false }: { compact?: boolean }) {
     status,
     syncState,
     prefs,
+    effectiveFlipped,
     usbSupported,
     bleSupported,
     wsSupported,
@@ -389,14 +390,38 @@ export function EboardMenu({ compact = false }: { compact?: boolean }) {
                 updatePrefs({ soundEnabled: e.currentTarget.checked })
               }
             />
-            <Switch
+          </Stack>
+
+          <Divider />
+
+          <Stack gap={4}>
+            <Group justify="space-between" align="center">
+              <Text size="xs" fw={500}>
+                Physical board bottom
+              </Text>
+              {prefs.orientation === "auto" && (
+                <Badge size="xs" variant="light" color="blue">
+                  {effectiveFlipped ? "Black" : "White"}
+                </Badge>
+              )}
+            </Group>
+            <SegmentedControl
               size="xs"
-              label="Flip physical board (Black bottom)"
-              checked={prefs.flipped}
-              onChange={(e) =>
-                updatePrefs({ flipped: e.currentTarget.checked })
+              fullWidth
+              value={prefs.orientation}
+              onChange={(val) =>
+                updatePrefs({ orientation: val as PhysicalOrientation })
               }
+              data={[
+                { label: "White", value: "white" },
+                { label: "Black", value: "black" },
+                { label: "Auto", value: "auto" },
+              ]}
             />
+            <Text size="11px" c="dimmed">
+              Auto matches the on-screen board orientation (handy for mixed White/Black
+              puzzles).
+            </Text>
           </Stack>
 
           <Divider />

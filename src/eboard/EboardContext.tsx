@@ -15,6 +15,8 @@ export interface EboardTarget {
   positionKey: string;
   currentFen: string;
   parentFen: string | null;
+  /** Current on-screen board orientation (used when physical orientation is "auto") */
+  orientation: "white" | "black";
   nextMainlineUci?: string;
   quizColor: "white" | "black" | null;
   quizMode: boolean;
@@ -68,6 +70,7 @@ export function EboardProvider({ children }: { children: ReactNode }) {
     positionKey: activeTarget?.positionKey ?? "none",
     currentFen: activeTarget?.currentFen ?? "",
     parentFen: activeTarget?.parentFen ?? null,
+    screenOrientation: activeTarget?.orientation ?? "white",
     nextMainlineUci: activeTarget?.nextMainlineUci,
     quizColor: activeTarget?.quizColor ?? null,
     quizMode: activeTarget?.quizMode ?? false,
@@ -123,6 +126,7 @@ export function useEboardTarget(target: EboardTarget | null): EboardContextValue
     target?.positionKey,
     target?.currentFen,
     target?.parentFen,
+    target?.orientation,
     target?.nextMainlineUci,
     target?.quizColor,
     target?.quizMode,

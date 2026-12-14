@@ -427,6 +427,7 @@ function Board({
     positionKey: `${currentTab?.value ?? "board"}:${position.join(".")}:${currentNode.fen}`,
     currentFen: currentNode.fen,
     parentFen,
+    orientation,
     nextMainlineUci,
     quizColor: practicing && practiceCard ? turn : analysisQuizSide,
     quizMode: Boolean((practicing && practiceCard) || isAnalysisQuiz),
