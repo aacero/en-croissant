@@ -52,30 +52,38 @@ export function EboardMenu({ compact = false }: { compact?: boolean }) {
 
   const isConnected = status.state === "connected";
   const isConnecting = status.state === "connecting";
-  const isMismatch = isConnected && syncState.kind === "mismatch";
+  const isMismatch =
+    isConnected && syncState.kind === "mismatch" && syncState.diffSquares.length > 0;
   const isSynced = isConnected && syncState.kind === "synced";
+  const isWaitingForBoard = isConnected && !activeTarget;
 
   const dotColor = isMismatch
     ? "var(--mantine-color-orange-5)"
     : isSynced
       ? "var(--mantine-color-green-5)"
-      : isConnecting
+      : isConnecting || isWaitingForBoard
         ? "var(--mantine-color-blue-5)"
         : status.state === "error"
           ? "var(--mantine-color-red-5)"
           : "var(--mantine-color-dimmed)";
 
+  const shortName = status.deviceName
+    ? status.deviceName.replace(/^Chessnut\s*/i, "") || "Connected"
+    : "Connected";
+
   const badgeLabel = isMismatch
     ? `Sync (${syncState.diffSquares.length})`
     : isSynced
-      ? status.deviceName
-        ? status.deviceName.replace(/^Chessnut\s*/i, "") || "Synced"
-        : "Synced"
-      : isConnecting
-        ? "Connecting…"
-        : status.state === "error"
-          ? "Error"
-          : "E-Board";
+      ? shortName
+      : isWaitingForBoard
+        ? `${shortName} (Idle)`
+        : isConnected
+          ? shortName
+          : isConnecting
+            ? "Connecting…"
+            : status.state === "error"
+              ? "Error"
+              : "E-Board";
 
   const canRevealHint =
     Boolean(activeTarget?.quizMode) &&
@@ -189,22 +197,39 @@ export function EboardMenu({ compact = false }: { compact?: boolean }) {
 
           {isConnected && (
             <Alert
-              color={isMismatch ? "orange" : "green"}
+              color={isMismatch ? "orange" : isSynced ? "green" : "blue"}
               p="xs"
               icon={
                 isMismatch ? (
                   <IconAlertTriangle size={14} />
-                ) : (
+                ) : isSynced ? (
                   <IconCheck size={14} />
+                ) : (
+                  <IconChess size={14} />
                 )
               }
             >
-              {isMismatch ? (
+              {isWaitingForBoard ? (
                 <Text size="xs">
-                  Fix squares: <b>{syncState.diffSquares.join(", ")}</b>
+                  Connected — open an Analysis, Play, Practice, or Puzzle board to sync.
                 </Text>
-              ) : (
+              ) : isMismatch ? (
+                <Text size="xs">
+                  {syncState.diffSquares.length > 12 ? (
+                    <>
+                      <b>{syncState.diffSquares.length} squares</b> differ from screen (
+                      {syncState.diffSquares.slice(0, 8).join(", ")}…)
+                    </>
+                  ) : (
+                    <>
+                      Fix squares: <b>{syncState.diffSquares.join(", ")}</b>
+                    </>
+                  )}
+                </Text>
+              ) : isSynced ? (
                 <Text size="xs">Physical board synced with screen</Text>
+              ) : (
+                <Text size="xs">Connected — waiting for board placement…</Text>
               )}
             </Alert>
           )}

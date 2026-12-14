@@ -264,6 +264,13 @@ export function useEboard({
       const scheduledPosKey = positionKeyRef.current;
       const screenPlacement = extractPlacement(currentFenRef.current);
 
+      if (!screenPlacement) {
+        wasSyncedRef.current = false;
+        setSyncState({ kind: "idle" });
+        pushLeds([]);
+        return;
+      }
+
       // Immediate check for exact sync so LEDs respond snappily when pieces land
       if (placement === screenPlacement) {
         if (!wasSyncedRef.current && prefsRef.current.soundEnabled) {
@@ -440,6 +447,12 @@ export function useEboard({
     if (!boardPlacement) return;
 
     const screenPlacement = extractPlacement(currentFen);
+    if (!screenPlacement) {
+      wasSyncedRef.current = false;
+      setSyncState({ kind: "idle" });
+      pushLeds([]);
+      return;
+    }
     if (boardPlacement === screenPlacement) {
       hasInitialSyncRef.current = true;
       wasSyncedRef.current = true;
@@ -471,6 +484,10 @@ export function useEboard({
     if (!boardPlacement) return;
 
     const screenPlacement = extractPlacement(currentFenRef.current);
+    if (!screenPlacement) {
+      pushLeds([]);
+      return;
+    }
     if (boardPlacement === screenPlacement) {
       updateSyncedLeds();
     } else if (
