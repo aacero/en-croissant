@@ -117,8 +117,8 @@ impl PuzzleCache {
     }
 }
 
-#[tauri::command]
-#[specta::specta]
+#[cfg_attr(feature = "desktop", tauri::command)]
+#[cfg_attr(feature = "desktop", specta::specta)]
 pub fn get_puzzle(
     file: String,
     min_rating: u16,
@@ -140,8 +140,8 @@ pub struct PuzzleDatabaseInfo {
     path: String,
 }
 
-#[tauri::command]
-#[specta::specta]
+#[cfg_attr(feature = "desktop", tauri::command)]
+#[cfg_attr(feature = "desktop", specta::specta)]
 pub async fn get_puzzle_db_info(file: PathBuf) -> Result<Option<PuzzleDatabaseInfo>, Error> {
     database_info(file)
 }
@@ -170,8 +170,8 @@ fn database_info(path: PathBuf) -> Result<Option<PuzzleDatabaseInfo>, Error> {
     }))
 }
 
-#[tauri::command]
-#[specta::specta]
+#[cfg_attr(feature = "desktop", tauri::command)]
+#[cfg_attr(feature = "desktop", specta::specta)]
 pub fn delete_puzzle_database(file: String) -> Result<(), Error> {
     let mut cache = PUZZLE_CACHE.lock().unwrap();
     match remove_file(&file) {
@@ -185,8 +185,8 @@ pub fn delete_puzzle_database(file: String) -> Result<(), Error> {
     Ok(())
 }
 
-#[tauri::command]
-#[specta::specta]
+#[cfg_attr(feature = "desktop", tauri::command)]
+#[cfg_attr(feature = "desktop", specta::specta)]
 pub fn get_puzzle_themes(file: String) -> Result<Vec<String>, Error> {
     let db = open_database(Path::new(&file))?;
     let mut statement = db.prepare("SELECT name FROM themes ORDER BY name")?;
@@ -196,8 +196,8 @@ pub fn get_puzzle_themes(file: String) -> Result<Vec<String>, Error> {
     Ok(result)
 }
 
-#[tauri::command]
-#[specta::specta]
+#[cfg_attr(feature = "desktop", tauri::command)]
+#[cfg_attr(feature = "desktop", specta::specta)]
 pub fn get_themes_for_puzzle(file: String, puzzle_id: i32) -> Result<Vec<String>, Error> {
     let db = open_database(Path::new(&file))?;
     let mut statement = db.prepare(

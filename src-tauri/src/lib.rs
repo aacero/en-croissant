@@ -11,6 +11,7 @@ pub mod pgn;
 pub mod progress;
 pub mod puzzle;
 pub mod runtime;
+#[cfg(feature = "desktop")]
 pub mod sound;
 pub mod vision;
 pub mod web;
@@ -19,11 +20,14 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
+use chess::EngineProcess;
+#[cfg(feature = "desktop")]
 use chess::{
     analyze_game, cancel_analysis, get_best_moves, get_engine_config, get_engine_logs,
-    kill_engine, kill_engines, stop_engine, BestMovesPayload, EngineProcess,
+    kill_engine, kill_engines, stop_engine, BestMovesPayload,
 };
 use dashmap::DashMap;
+#[cfg(feature = "desktop")]
 use db::{
     compact_database, convert_legacy_database, convert_pgn, delete_database, delete_db_game,
     delete_duplicated_games, delete_empty_games, edit_db_info, export_to_pgn, get_db_info,
@@ -31,28 +35,43 @@ use db::{
     search_position, write_db_game, DatabaseProgress,
 };
 use derivative::Derivative;
+#[cfg(feature = "desktop")]
 use fs::{download_file, file_exists, get_file_metadata, set_file_as_executable};
+use game::GameManager;
+#[cfg(feature = "desktop")]
 use game::{
     abort_game, get_game_engine_logs, get_game_state, make_game_move, resign_game, start_game,
-    take_back_game_move, ClockUpdateEvent, GameManager, GameMoveEvent, GameOverEvent,
+    take_back_game_move, ClockUpdateEvent, GameMoveEvent, GameOverEvent,
 };
+#[cfg(feature = "desktop")]
 use lexer::lex_pgn;
+#[cfg(feature = "desktop")]
 use log::LevelFilter;
-use oauth::{authenticate, AuthState};
+use oauth::AuthState;
+#[cfg(feature = "desktop")]
+use oauth::authenticate;
+#[cfg(feature = "desktop")]
 use opening::{
     get_opening_from_fen, get_opening_from_fens, get_opening_from_name, search_opening_name,
 };
+#[cfg(feature = "desktop")]
 use pgn::{count_pgn_games, delete_game, read_games, write_game};
-use progress::{clear_progress, get_progress, ProgressEvent, ProgressStore};
+use progress::ProgressStore;
+#[cfg(feature = "desktop")]
+use progress::{clear_progress, get_progress, ProgressEvent};
+#[cfg(feature = "desktop")]
 use puzzle::{
     delete_puzzle_database, get_puzzle, get_puzzle_db_info, get_puzzle_themes,
     get_themes_for_puzzle,
 };
+#[cfg(feature = "desktop")]
 use sound::get_sound_server_port;
-#[cfg(debug_assertions)]
+#[cfg(all(feature = "desktop", debug_assertions))]
 use specta_typescript::{BigIntExportBehavior, Typescript};
 use sysinfo::SystemExt;
+#[cfg(feature = "desktop")]
 use tauri::{Emitter, Manager, Window};
+#[cfg(feature = "desktop")]
 use tauri_plugin_log::{Target, TargetKind};
 
 #[derive(Derivative)]
@@ -140,6 +159,7 @@ impl AppState {
     }
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 async fn close_splashscreen(window: Window) -> Result<(), String> {
@@ -185,18 +205,21 @@ pub fn memory_size_impl() -> u32 {
     (total_bytes / 1024 / 1024) as u32
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 fn is_bmi2_compatible() -> bool {
     is_bmi2_compatible_impl()
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 fn memory_size() -> u32 {
     memory_size_impl()
 }
 
+#[cfg(feature = "desktop")]
 pub fn run_desktop() {
     let specta_builder = tauri_specta::Builder::new()
         .commands(tauri_specta::collect_commands!(

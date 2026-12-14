@@ -16,7 +16,9 @@ use futures_util::StreamExt;
 
 use crate::error::Error;
 use crate::progress::update_progress;
-use crate::runtime::{SharedRuntime, TauriRuntime};
+use crate::runtime::SharedRuntime;
+#[cfg(feature = "desktop")]
+use crate::runtime::TauriRuntime;
 use crate::AppState;
 
 pub async fn download_file_impl(
@@ -84,6 +86,7 @@ pub async fn download_file_impl(
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn download_file(
@@ -168,8 +171,8 @@ pub async fn unzip_file(path: &Path, file: Vec<u8>) -> Result<(), Error> {
     Ok(())
 }
 
-#[tauri::command]
-#[specta::specta]
+#[cfg_attr(feature = "desktop", tauri::command)]
+#[cfg_attr(feature = "desktop", specta::specta)]
 pub async fn set_file_as_executable(_path: String) -> Result<(), Error> {
     #[cfg(unix)]
     {
@@ -182,8 +185,8 @@ pub async fn set_file_as_executable(_path: String) -> Result<(), Error> {
     Ok(())
 }
 
-#[tauri::command]
-#[specta::specta]
+#[cfg_attr(feature = "desktop", tauri::command)]
+#[cfg_attr(feature = "desktop", specta::specta)]
 pub async fn file_exists(path: String) -> Result<bool, Error> {
     Ok(Path::new(&path).exists())
 }
@@ -193,8 +196,8 @@ pub struct FileMetadata {
     pub last_modified: u32,
 }
 
-#[tauri::command]
-#[specta::specta]
+#[cfg_attr(feature = "desktop", tauri::command)]
+#[cfg_attr(feature = "desktop", specta::specta)]
 pub async fn get_file_metadata(path: String) -> Result<FileMetadata, Error> {
     let metadata = std::fs::metadata(path)?;
     let last_modified = metadata

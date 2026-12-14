@@ -18,6 +18,7 @@ use shakmaty::{
     Position, Role,
 };
 use specta::Type;
+#[cfg(feature = "desktop")]
 use tauri_specta::Event;
 use tokio::sync::Mutex;
 use vampirc_uci::{
@@ -28,12 +29,14 @@ use vampirc_uci::{
 
 pub use crate::engine::{EngineOption, GoMode};
 
+#[cfg(feature = "desktop")]
+use crate::runtime::TauriRuntime;
 use crate::{
     db::{is_position_in_db, GameQuery, PositionQueryJs},
     engine::{parse_fen_and_apply_moves, BaseEngine, EngineLog, EngineReader},
     error::Error,
     progress::update_progress,
-    runtime::{emit_event, SharedRuntime, TauriRuntime},
+    runtime::{emit_event, SharedRuntime},
     AppState,
 };
 
@@ -171,7 +174,8 @@ pub struct BestMoves {
     nps: u32,
 }
 
-#[derive(Serialize, Debug, Clone, Type, Event)]
+#[derive(Serialize, Debug, Clone, Type)]
+#[cfg_attr(feature = "desktop", derive(Event))]
 #[serde(rename_all = "camelCase")]
 pub struct BestMovesPayload {
     pub best_lines: Vec<BestMoves>,
@@ -274,6 +278,7 @@ pub async fn kill_engines_impl(tab: String, state: &AppState) -> Result<(), Erro
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn kill_engines(tab: String, state: tauri::State<'_, AppState>) -> Result<(), Error> {
@@ -293,6 +298,7 @@ pub async fn kill_engine_impl(
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn kill_engine(
@@ -316,6 +322,7 @@ pub async fn stop_engine_impl(
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn stop_engine(
@@ -340,6 +347,7 @@ pub async fn get_engine_logs_impl(
     }
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn get_engine_logs(
@@ -488,6 +496,7 @@ pub async fn get_best_moves_impl(
     Ok(None)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn get_best_moves(
@@ -526,6 +535,7 @@ pub async fn cancel_analysis_impl(id: String, state: &AppState) -> Result<(), Er
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn cancel_analysis(id: String, state: tauri::State<'_, AppState>) -> Result<(), Error> {
@@ -692,6 +702,7 @@ pub async fn analyze_game_impl(
     Ok(analysis)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn analyze_game(
@@ -872,8 +883,8 @@ pub struct EngineConfig {
     pub options: Vec<UciOptionConfig>,
 }
 
-#[tauri::command]
-#[specta::specta]
+#[cfg_attr(feature = "desktop", tauri::command)]
+#[cfg_attr(feature = "desktop", specta::specta)]
 pub async fn get_engine_config(path: PathBuf) -> Result<EngineConfig, Error> {
     let mut base = BaseEngine::spawn(path).await?;
 

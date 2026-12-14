@@ -9,9 +9,11 @@ use std::{
     net::{SocketAddr, TcpListener},
     sync::Arc,
 };
+#[cfg(feature = "desktop")]
+use crate::runtime::TauriRuntime;
 use crate::{
     error::Error,
-    runtime::{SharedRuntime, TauriRuntime},
+    runtime::SharedRuntime,
     AppState,
 };
 
@@ -82,6 +84,7 @@ pub async fn authenticate_impl(
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn authenticate(

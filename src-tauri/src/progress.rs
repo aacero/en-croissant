@@ -1,6 +1,7 @@
 use dashmap::DashMap;
 use serde::Serialize;
 use specta::Type;
+#[cfg(feature = "desktop")]
 use tauri_specta::Event;
 
 use crate::error::Error;
@@ -13,7 +14,8 @@ pub struct ProgressItem {
     pub finished: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Type, Event)]
+#[derive(Clone, Debug, Serialize, Type)]
+#[cfg_attr(feature = "desktop", derive(Event))]
 pub struct ProgressEvent {
     pub id: String,
     pub progress: f32,
@@ -55,12 +57,14 @@ pub fn clear_progress_impl(id: String, state: &crate::AppState) {
     state.progress_state.remove(&id);
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub fn get_progress(id: String, state: tauri::State<'_, crate::AppState>) -> Option<ProgressItem> {
     get_progress_impl(id, &state)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub fn clear_progress(id: String, state: tauri::State<'_, crate::AppState>) {

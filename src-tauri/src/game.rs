@@ -18,17 +18,21 @@ use shakmaty::{
     fen::Fen, san::SanPlus, uci::UciMove, CastlingMode, Chess, Color, EnPassantMode, Position,
 };
 use specta::Type;
+#[cfg(feature = "desktop")]
 use tauri::AppHandle;
+#[cfg(feature = "desktop")]
 use tauri_specta::Event;
 use tokio::{
     sync::{watch, Mutex, RwLock},
     time::{interval, Duration},
 };
 
+#[cfg(feature = "desktop")]
+use crate::runtime::TauriRuntime;
 use crate::{
     engine::{parse_fen_to_position, BaseEngine, EngineLog, EngineOption, GoMode, PlayersTime},
     error::Error,
-    runtime::{emit_event, SharedRuntime, TauriRuntime},
+    runtime::{emit_event, SharedRuntime},
 };
 
 pub type GameId = String;
@@ -141,7 +145,8 @@ pub struct GameState {
     pub black_player: String,
 }
 
-#[derive(Clone, Debug, Serialize, Type, Event)]
+#[derive(Clone, Debug, Serialize, Type)]
+#[cfg_attr(feature = "desktop", derive(Event))]
 #[serde(rename_all = "camelCase")]
 pub struct GameMoveEvent {
     pub game_id: GameId,
@@ -151,7 +156,8 @@ pub struct GameMoveEvent {
     pub black_time: Option<u64>,
 }
 
-#[derive(Clone, Debug, Serialize, Type, Event)]
+#[derive(Clone, Debug, Serialize, Type)]
+#[cfg_attr(feature = "desktop", derive(Event))]
 #[serde(rename_all = "camelCase")]
 pub struct ClockUpdateEvent {
     pub game_id: GameId,
@@ -159,7 +165,8 @@ pub struct ClockUpdateEvent {
     pub black_time: Option<u64>,
 }
 
-#[derive(Clone, Debug, Serialize, Type, Event)]
+#[derive(Clone, Debug, Serialize, Type)]
+#[cfg_attr(feature = "desktop", derive(Event))]
 #[serde(rename_all = "camelCase")]
 pub struct GameOverEvent {
     pub game_id: GameId,
@@ -1582,6 +1589,7 @@ pub async fn start_game_impl(
     state.game_manager.start_game(game_id, config, rt).await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn start_game(
@@ -1600,6 +1608,7 @@ pub async fn get_game_state_impl(
     state.game_manager.get_game_state(&game_id).await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn get_game_state(
@@ -1618,6 +1627,7 @@ pub async fn make_game_move_impl(
     state.game_manager.make_move(&game_id, &uci, &rt).await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn make_game_move(
@@ -1641,6 +1651,7 @@ pub async fn take_back_game_move_impl(
         .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn take_back_game_move(
@@ -1661,6 +1672,7 @@ pub async fn resign_game_impl(
     state.game_manager.resign(&game_id, &color, &rt).await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn resign_game(
@@ -1676,6 +1688,7 @@ pub async fn abort_game_impl(game_id: String, state: &crate::AppState) -> Result
     state.game_manager.abort_game(&game_id).await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn abort_game(
@@ -1693,6 +1706,7 @@ pub async fn get_game_engine_logs_impl(
     state.game_manager.get_engine_logs(&game_id, &color).await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn get_game_engine_logs(

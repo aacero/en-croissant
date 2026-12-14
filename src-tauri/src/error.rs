@@ -12,9 +12,11 @@ pub enum Error {
     #[error(transparent)]
     ParseInt(Box<std::num::ParseIntError>),
 
+    #[cfg(feature = "desktop")]
     #[error(transparent)]
     Tauri(Box<tauri::Error>),
 
+    #[cfg(feature = "desktop")]
     #[error(transparent)]
     TauriOpener(Box<tauri_plugin_opener::Error>),
 
@@ -109,12 +111,14 @@ impl From<std::num::ParseIntError> for Error {
     }
 }
 
+#[cfg(feature = "desktop")]
 impl From<tauri::Error> for Error {
     fn from(value: tauri::Error) -> Self {
         Self::Tauri(Box::new(value))
     }
 }
 
+#[cfg(feature = "desktop")]
 impl From<tauri_plugin_opener::Error> for Error {
     fn from(value: tauri_plugin_opener::Error) -> Self {
         Self::TauriOpener(Box::new(value))

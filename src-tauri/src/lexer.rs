@@ -109,8 +109,8 @@ impl Visitor for Lexer {
     }
 }
 
-#[tauri::command]
-#[specta::specta]
+#[cfg_attr(feature = "desktop", tauri::command)]
+#[cfg_attr(feature = "desktop", specta::specta)]
 pub async fn lex_pgn(pgn: String) -> Result<Vec<Token>, Error> {
     let mut reader = Reader::new(pgn.as_bytes());
 

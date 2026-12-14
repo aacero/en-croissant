@@ -321,6 +321,7 @@ pub async fn search_position_impl(
     .map_err(|err| std::io::Error::other(err.to_string()))?
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn search_position(

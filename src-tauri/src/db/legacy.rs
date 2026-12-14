@@ -1,7 +1,9 @@
 //! Read the released SQLite format without ever modifying the source database.
 use super::{annotations, legacy_encoding, pgn, DatabaseInfo};
 use crate::error::Error;
-use crate::runtime::{emit_event, SharedRuntime, TauriRuntime};
+use crate::runtime::{emit_event, SharedRuntime};
+#[cfg(feature = "desktop")]
+use crate::runtime::TauriRuntime;
 use duckdb::{appender_params_from_iter, params, Connection};
 use rusqlite::{Connection as Sqlite, OpenFlags, OptionalExtension};
 use std::{
@@ -179,6 +181,7 @@ pub async fn convert_legacy_database_impl(
     })
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn convert_legacy_database(

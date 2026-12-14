@@ -177,6 +177,7 @@ pub async fn count_pgn_games_impl(file: PathBuf, state: &AppState) -> Result<i32
     Ok(count)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn count_pgn_games(
@@ -210,6 +211,7 @@ pub async fn read_games_impl(
     Ok(games)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn read_games(
@@ -240,6 +242,7 @@ pub async fn delete_game_impl(file: PathBuf, n: i32, state: &AppState) -> Result
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_game(
@@ -293,6 +296,7 @@ pub async fn write_game_impl(
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn write_game(

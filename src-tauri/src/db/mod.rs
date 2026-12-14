@@ -6,10 +6,12 @@ mod models;
 mod pgn;
 mod search;
 
+#[cfg(feature = "desktop")]
+use crate::runtime::TauriRuntime;
 use crate::{
     db::models::*,
     error::Error,
-    runtime::{emit_event, SharedRuntime, TauriRuntime},
+    runtime::{emit_event, SharedRuntime},
     AppState,
 };
 use aix_chess_compression::CompressionLevel as AixCompressionLevel;
@@ -31,11 +33,15 @@ use std::{
 };
 use log::info;
 
-pub use self::legacy::{convert_legacy_database, convert_legacy_database_impl};
+#[cfg(feature = "desktop")]
+pub use self::legacy::convert_legacy_database;
+pub use self::legacy::convert_legacy_database_impl;
 pub use self::models::NormalizedGame;
 pub use self::models::Puzzle;
 pub(crate) use self::search::PositionCache;
-pub use self::search::{is_position_in_db, search_position, search_position_impl, PositionQueryJs};
+#[cfg(feature = "desktop")]
+pub use self::search::search_position;
+pub use self::search::{is_position_in_db, search_position_impl, PositionQueryJs};
 
 const GAME_COLUMNS: &[&str] = &[
     "event",
@@ -343,6 +349,7 @@ pub async fn convert_pgn_impl(
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn convert_pgn(
@@ -403,6 +410,7 @@ pub async fn get_db_info_impl(file: PathBuf, state: &AppState) -> Result<Databas
     read_database_info(&file, state)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn get_db_info(
@@ -509,6 +517,7 @@ pub async fn edit_db_info_impl(
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn edit_db_info(
@@ -805,6 +814,7 @@ pub async fn get_games_impl(
     .map_err(|err| std::io::Error::other(err.to_string()))?
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn get_games(
@@ -943,6 +953,7 @@ pub async fn get_player_impl(
     Ok(None)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn get_player(
@@ -1026,6 +1037,7 @@ pub async fn get_players_impl(
     })
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn get_players(
@@ -1124,6 +1136,7 @@ pub async fn get_tournaments_impl(
     })
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn get_tournaments(
@@ -1183,7 +1196,8 @@ pub struct StatsData {
     pub time_control: String,
 }
 
-#[derive(Serialize, Debug, Clone, Type, tauri_specta::Event)]
+#[derive(Serialize, Debug, Clone, Type)]
+#[cfg_attr(feature = "desktop", derive(tauri_specta::Event))]
 pub struct DatabaseProgress {
     pub id: String,
     pub progress: f64,
@@ -1218,6 +1232,7 @@ pub async fn get_players_game_info_impl(
     })
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn get_players_game_info(
@@ -1334,6 +1349,7 @@ pub async fn delete_database_impl(file: PathBuf, state: &AppState) -> Result<(),
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_database(
@@ -1347,6 +1363,7 @@ pub async fn compact_database_impl(file: PathBuf, state: &AppState) -> Result<()
     compact_database_file(state, &file)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn compact_database(
@@ -1430,6 +1447,7 @@ pub async fn delete_duplicated_games_impl(
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_duplicated_games(
@@ -1473,6 +1491,7 @@ pub async fn delete_empty_games_impl(file: PathBuf, state: &AppState) -> Result<
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_empty_games(
@@ -1574,6 +1593,7 @@ pub async fn export_to_pgn_impl(
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn export_to_pgn(
@@ -1598,6 +1618,7 @@ pub async fn delete_db_game_impl(
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_db_game(
@@ -1621,6 +1642,7 @@ pub async fn write_db_game_impl(
     update_game(&db, game_id, &pgn)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn write_db_game(
@@ -1676,6 +1698,7 @@ pub async fn merge_players_impl(
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn merge_players(

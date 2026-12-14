@@ -43,6 +43,7 @@ pub async fn collection_ids_impl(
     matching_ids(&db, &query)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn collection_ids(
@@ -81,6 +82,7 @@ pub async fn delete_collection_impl(
     Ok(changed)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_collection(
@@ -146,6 +148,7 @@ pub async fn export_collection_impl(
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn export_collection(
@@ -211,6 +214,7 @@ pub async fn copy_collection_impl(
     Ok(count)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn copy_collection(

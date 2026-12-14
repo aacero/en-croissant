@@ -3,7 +3,9 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use serde_json::Value;
+#[cfg(feature = "desktop")]
 use tauri::{Emitter, Manager};
+#[cfg(feature = "desktop")]
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::broadcast;
 
@@ -39,16 +41,19 @@ pub fn emit_event<T: Serialize>(
 }
 
 /// Desktop implementation backed by `tauri::AppHandle`.
+#[cfg(feature = "desktop")]
 pub struct TauriRuntime {
     app: tauri::AppHandle,
 }
 
+#[cfg(feature = "desktop")]
 impl TauriRuntime {
     pub fn shared(app: tauri::AppHandle) -> SharedRuntime {
         Arc::new(Self { app })
     }
 }
 
+#[cfg(feature = "desktop")]
 impl RuntimeCtx for TauriRuntime {
     fn emit_json(&self, event: &str, payload: Value) -> Result<(), Error> {
         self.app.emit(event, payload)?;

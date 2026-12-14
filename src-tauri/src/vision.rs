@@ -5,7 +5,9 @@ use candle_nn::{
 use image::{ImageReader, Limits, RgbImage};
 use std::{path::Path, sync::Mutex};
 
-use crate::runtime::{SharedRuntime, TauriRuntime};
+use crate::runtime::SharedRuntime;
+#[cfg(feature = "desktop")]
+use crate::runtime::TauriRuntime;
 
 pub async fn recognize_chess_image_impl(rt: SharedRuntime, path: String) -> Result<String, String> {
     let model = rt
@@ -17,6 +19,7 @@ pub async fn recognize_chess_image_impl(rt: SharedRuntime, path: String) -> Resu
         .map_err(|e| format!("Image recognition task failed: {e}"))?
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
 pub async fn recognize_chess_image(app: tauri::AppHandle, path: String) -> Result<String, String> {
