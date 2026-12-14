@@ -4,6 +4,7 @@ use specta::Type;
 use tauri_specta::Event;
 
 use crate::error::Error;
+use crate::runtime::{emit_event, RuntimeCtx};
 
 #[derive(Clone, Debug, Serialize, Type)]
 pub struct ProgressItem {
@@ -23,7 +24,7 @@ pub type ProgressStore = DashMap<String, ProgressItem>;
 
 pub fn update_progress(
     store: &ProgressStore,
-    app: &tauri::AppHandle,
+    rt: &dyn RuntimeCtx,
     id: String,
     progress: f32,
     finished: bool,
@@ -36,24 +37,32 @@ pub fn update_progress(
 
     store.insert(id.clone(), item.clone());
 
-    ProgressEvent {
+    let event = ProgressEvent {
         id: item.id,
         progress: item.progress,
         finished: item.finished,
-    }
-    .emit(app)?;
+    };
+    emit_event(rt, "progress-event", &event)?;
 
     Ok(())
+}
+
+pub fn get_progress_impl(id: String, state: &crate::AppState) -> Option<ProgressItem> {
+    state.progress_state.get(&id).map(|v| v.clone())
+}
+
+pub fn clear_progress_impl(id: String, state: &crate::AppState) {
+    state.progress_state.remove(&id);
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn get_progress(id: String, state: tauri::State<'_, crate::AppState>) -> Option<ProgressItem> {
-    state.progress_state.get(&id).map(|v| v.clone())
+    get_progress_impl(id, &state)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn clear_progress(id: String, state: tauri::State<'_, crate::AppState>) {
-    state.progress_state.remove(&id);
+    clear_progress_impl(id, &state);
 }

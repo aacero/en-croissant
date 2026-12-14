@@ -6,7 +6,12 @@ mod models;
 mod pgn;
 mod search;
 
-use crate::{db::models::*, error::Error, AppState};
+use crate::{
+    db::models::*,
+    error::Error,
+    runtime::{emit_event, SharedRuntime, TauriRuntime},
+    AppState,
+};
 use aix_chess_compression::CompressionLevel as AixCompressionLevel;
 use dashmap::mapref::entry::Entry;
 use duckdb::{params, AccessMode, Config, Connection, DuckdbConnectionManager};
@@ -24,16 +29,13 @@ use std::{
     path::{Path, PathBuf},
     time::Instant,
 };
-use tauri::Emitter;
-use tauri_specta::Event as TauriSpectaEvent;
-
 use log::info;
 
-pub use self::legacy::convert_legacy_database;
+pub use self::legacy::{convert_legacy_database, convert_legacy_database_impl};
 pub use self::models::NormalizedGame;
 pub use self::models::Puzzle;
 pub(crate) use self::search::PositionCache;
-pub use self::search::{is_position_in_db, search_position, PositionQueryJs};
+pub use self::search::{is_position_in_db, search_position, search_position_impl, PositionQueryJs};
 
 const GAME_COLUMNS: &[&str] = &[
     "event",
@@ -90,10 +92,20 @@ fn name_search_clauses(query: &str) -> Vec<String> {
 pub fn create_duckdb_pool(
     path: &Path,
     extension_path: &Path,
+    read_only: bool,
 ) -> Result<Pool<DuckdbConnectionManager>, Error> {
+    let file_readonly = path
+        .metadata()
+        .map(|m| m.permissions().readonly())
+        .unwrap_or(false);
+    let access_mode = if read_only || file_readonly {
+        AccessMode::ReadOnly
+    } else {
+        AccessMode::ReadWrite
+    };
     let config = Config::default()
         .allow_unsigned_extensions()?
-        .access_mode(AccessMode::ReadWrite)?;
+        .access_mode(access_mode)?;
     let manager = DuckdbConnectionManager::file_with_flags(path, config)?;
     let pool = Pool::builder()
         .connection_customizer(Box::new(DuckdbConnectionCustomizer {
@@ -136,7 +148,7 @@ fn database_pool(
                     "aixchess extension resource path is not initialized",
                 )
             })?;
-        create_duckdb_pool(path, &extension_path)
+        create_duckdb_pool(path, &extension_path, state.read_only)
     })
 }
 
@@ -250,16 +262,14 @@ pub fn load_aixchess_extension(
     Ok(())
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn convert_pgn(
+pub async fn convert_pgn_impl(
     files: Vec<PathBuf>,
     db_path: PathBuf,
     timestamp: Option<i32>,
-    app: tauri::AppHandle,
+    rt: SharedRuntime,
     title: String,
     description: Option<String>,
-    state: tauri::State<'_, AppState>,
+    state: &AppState,
 ) -> Result<(), Error> {
     if files.is_empty() {
         return Ok(());
@@ -267,9 +277,9 @@ pub async fn convert_pgn(
 
     let db_exists = db_path.exists();
 
-    let db_pool = get_duckdb_pool(&state, &db_path)?;
+    let db_pool = get_duckdb_pool(state, &db_path)?;
     let db = db_pool.get()?;
-    let _invalidate_caches = DatabaseCacheInvalidation::new(&state, &db_path);
+    let _invalidate_caches = DatabaseCacheInvalidation::new(state, &db_path);
 
     prepare_pgn_import(&db, db_exists, &title, description.as_deref())?;
 
@@ -309,11 +319,11 @@ pub async fn convert_pgn(
             let imported_games = proc.count();
             while imported_games >= next_progress_emit {
                 let elapsed = start.elapsed().as_millis() as u32;
-                app.emit(
+                let _ = emit_event(
+                    rt.as_ref(),
                     "convert_progress",
-                    (imported_games, elapsed, Some(current_file_name.clone())),
-                )
-                .unwrap();
+                    &(imported_games, elapsed, Some(current_file_name.clone())),
+                );
                 next_progress_emit += 10_000;
             }
         }
@@ -324,12 +334,36 @@ pub async fn convert_pgn(
 
     let total_games = proc.count();
     let elapsed = start.elapsed().as_millis() as u32;
-    let _ = app.emit(
+    let _ = emit_event(
+        rt.as_ref(),
         "convert_progress",
-        (total_games, elapsed, Option::<String>::None),
+        &(total_games, elapsed, Option::<String>::None),
     );
 
     Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn convert_pgn(
+    files: Vec<PathBuf>,
+    db_path: PathBuf,
+    timestamp: Option<i32>,
+    app: tauri::AppHandle,
+    title: String,
+    description: Option<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), Error> {
+    convert_pgn_impl(
+        files,
+        db_path,
+        timestamp,
+        TauriRuntime::shared(app),
+        title,
+        description,
+        &state,
+    )
+    .await
 }
 
 fn prepare_pgn_import(
@@ -363,15 +397,19 @@ pub struct DatabaseInfo {
     filename: String,
 }
 
+pub async fn get_db_info_impl(file: PathBuf, state: &AppState) -> Result<DatabaseInfo, Error> {
+    info!("get_db_info {:?}", file);
+
+    read_database_info(&file, state)
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn get_db_info(
     file: PathBuf,
     state: tauri::State<'_, AppState>,
 ) -> Result<DatabaseInfo, Error> {
-    info!("get_db_info {:?}", file);
-
-    read_database_info(&file, &state)
+    get_db_info_impl(file, &state).await
 }
 
 fn read_database_info(path: &Path, state: &AppState) -> Result<DatabaseInfo, Error> {
@@ -434,15 +472,13 @@ fn read_database_info(path: &Path, state: &AppState) -> Result<DatabaseInfo, Err
     })
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn edit_db_info(
+pub async fn edit_db_info_impl(
     file: PathBuf,
     title: Option<String>,
     description: Option<String>,
-    state: tauri::State<'_, AppState>,
+    state: &AppState,
 ) -> Result<(), Error> {
-    let db_pool = get_duckdb_pool(&state, &file)?;
+    let db_pool = get_duckdb_pool(state, &file)?;
     let db = db_pool.get()?;
 
     db.execute_batch(
@@ -471,6 +507,17 @@ pub async fn edit_db_info(
     }
 
     Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_db_info(
+    file: PathBuf,
+    title: Option<String>,
+    description: Option<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), Error> {
+    edit_db_info_impl(file, title, description, &state).await
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, Type)]
@@ -744,6 +791,20 @@ fn parse_normalized_game(row: &duckdb::Row) -> duckdb::Result<NormalizedGame> {
     })
 }
 
+pub async fn get_games_impl(
+    file: PathBuf,
+    query: GameQuery,
+    state: &AppState,
+) -> Result<QueryResponse<Vec<NormalizedGame>>, Error> {
+    let db_pool = get_duckdb_pool(state, &file)?;
+    tokio::task::spawn_blocking(move || {
+        let db = db_pool.get()?;
+        query_games(&db, &query)
+    })
+    .await
+    .map_err(|err| std::io::Error::other(err.to_string()))?
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn get_games(
@@ -751,13 +812,7 @@ pub async fn get_games(
     query: GameQuery,
     state: tauri::State<'_, AppState>,
 ) -> Result<QueryResponse<Vec<NormalizedGame>>, Error> {
-    let db_pool = get_duckdb_pool(&state, &file)?;
-    tokio::task::spawn_blocking(move || {
-        let db = db_pool.get()?;
-        query_games(&db, &query)
-    })
-    .await
-    .map_err(|err| std::io::Error::other(err.to_string()))?
+    get_games_impl(file, query, &state).await
 }
 
 fn query_games(
@@ -880,26 +935,32 @@ pub enum PlayerSort {
     Elo,
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn get_player(
+pub async fn get_player_impl(
     _file: PathBuf,
     _id: i32,
-    _state: tauri::State<'_, AppState>,
+    _state: &AppState,
 ) -> Result<Option<Player>, Error> {
     Ok(None)
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_players(
+pub async fn get_player(
+    file: PathBuf,
+    id: i32,
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<Player>, Error> {
+    get_player_impl(file, id, &state).await
+}
+
+pub async fn get_players_impl(
     file: PathBuf,
     query: PlayerQuery,
-    state: tauri::State<'_, AppState>,
+    state: &AppState,
 ) -> Result<QueryResponse<Vec<Player>>, Error> {
-    let db_pool = get_duckdb_pool(&state, &file)?;
+    let db_pool = get_duckdb_pool(state, &file)?;
     let source = db_pool.get()?;
-    let cache = player_catalog_cache(&state, &file);
+    let cache = player_catalog_cache(state, &file);
     let mut catalog = cache
         .lock()
         .map_err(|_| std::io::Error::other("player catalog mutex poisoned"))?;
@@ -965,6 +1026,16 @@ pub async fn get_players(
     })
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn get_players(
+    file: PathBuf,
+    query: PlayerQuery,
+    state: tauri::State<'_, AppState>,
+) -> Result<QueryResponse<Vec<Player>>, Error> {
+    get_players_impl(file, query, &state).await
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub enum TournamentSort {
     #[serde(rename = "name")]
@@ -979,14 +1050,12 @@ pub struct TournamentQuery {
     pub name: Option<String>,
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn get_tournaments(
+pub async fn get_tournaments_impl(
     file: PathBuf,
     query: TournamentQuery,
-    state: tauri::State<'_, AppState>,
+    state: &AppState,
 ) -> Result<QueryResponse<Vec<Event>>, Error> {
-    let db_pool = get_duckdb_pool(&state, &file)?;
+    let db_pool = get_duckdb_pool(state, &file)?;
     let db = db_pool.get()?;
 
     let mut where_clauses = vec!["name != 'Unknown'".to_string(), "name != ''".to_string()];
@@ -1055,6 +1124,16 @@ pub async fn get_tournaments(
     })
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn get_tournaments(
+    file: PathBuf,
+    query: TournamentQuery,
+    state: tauri::State<'_, AppState>,
+) -> Result<QueryResponse<Vec<Event>>, Error> {
+    get_tournaments_impl(file, query, &state).await
+}
+
 #[derive(Debug, Clone, Serialize, Type, Default)]
 pub struct PlayerGameInfo {
     pub site_stats_data: Vec<SiteStatsData>,
@@ -1118,6 +1197,27 @@ fn normalize_site_name(site: &str) -> String {
     }
 }
 
+pub async fn get_players_game_info_impl(
+    file: PathBuf,
+    player: String,
+    state: &AppState,
+    rt: SharedRuntime,
+) -> Result<PlayerGameInfo, Error> {
+    let db_pool = get_duckdb_pool(state, &file)?;
+    let db = db_pool.get()?;
+
+    read_player_game_info(&db, &player, |progress| {
+        let _ = emit_event(
+            rt.as_ref(),
+            "database-progress",
+            &DatabaseProgress {
+                id: player.clone(),
+                progress,
+            },
+        );
+    })
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn get_players_game_info(
@@ -1126,16 +1226,7 @@ pub async fn get_players_game_info(
     state: tauri::State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<PlayerGameInfo, Error> {
-    let db_pool = get_duckdb_pool(&state, &file)?;
-    let db = db_pool.get()?;
-
-    read_player_game_info(&db, &player, |progress| {
-        let _ = DatabaseProgress {
-            id: player.clone(),
-            progress,
-        }
-        .emit(&app);
-    })
+    get_players_game_info_impl(file, player, &state, TauriRuntime::shared(app)).await
 }
 
 fn read_player_game_info(
@@ -1234,13 +1325,8 @@ fn read_player_game_info(
     Ok(PlayerGameInfo { site_stats_data })
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn delete_database(
-    file: PathBuf,
-    state: tauri::State<'_, AppState>,
-) -> Result<(), Error> {
-    remove_duckdb_pool(&state, &file);
+pub async fn delete_database_impl(file: PathBuf, state: &AppState) -> Result<(), Error> {
+    remove_duckdb_pool(state, &file);
 
     let path_str = file.to_str().unwrap();
 
@@ -1250,11 +1336,24 @@ pub async fn delete_database(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn delete_database(
+    file: PathBuf,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), Error> {
+    delete_database_impl(file, &state).await
+}
+
+pub async fn compact_database_impl(file: PathBuf, state: &AppState) -> Result<(), Error> {
+    compact_database_file(state, &file)
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn compact_database(
     file: PathBuf,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), Error> {
-    compact_database_file(&state, &file)
+    compact_database_impl(file, &state).await
 }
 
 fn compact_database_file(state: &AppState, file: &Path) -> Result<(), Error> {
@@ -1319,18 +1418,25 @@ fn compact_db(file: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+pub async fn delete_duplicated_games_impl(
+    file: PathBuf,
+    state: &AppState,
+) -> Result<(), Error> {
+    let db_pool = get_duckdb_pool(state, &file)?;
+    let db = db_pool.get()?;
+    let _invalidate_caches = DatabaseCacheInvalidation::new(state, &file);
+
+    remove_duplicated_games(&db)?;
+    Ok(())
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_duplicated_games(
     file: PathBuf,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), Error> {
-    let db_pool = get_duckdb_pool(&state, &file)?;
-    let db = db_pool.get()?;
-    let _invalidate_caches = DatabaseCacheInvalidation::new(&state, &file);
-
-    remove_duplicated_games(&db)?;
-    Ok(())
+    delete_duplicated_games_impl(file, &state).await
 }
 
 fn remove_duplicated_games(db: &Connection) -> duckdb::Result<()> {
@@ -1357,19 +1463,23 @@ fn remove_duplicated_games(db: &Connection) -> duckdb::Result<()> {
     Ok(())
 }
 
+pub async fn delete_empty_games_impl(file: PathBuf, state: &AppState) -> Result<(), Error> {
+    let db_pool = get_duckdb_pool(state, &file)?;
+    let db = db_pool.get()?;
+    let _invalidate_caches = DatabaseCacheInvalidation::new(state, &file);
+
+    remove_empty_games(&db)?;
+
+    Ok(())
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_empty_games(
     file: PathBuf,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), Error> {
-    let db_pool = get_duckdb_pool(&state, &file)?;
-    let db = db_pool.get()?;
-    let _invalidate_caches = DatabaseCacheInvalidation::new(&state, &file);
-
-    remove_empty_games(&db)?;
-
-    Ok(())
+    delete_empty_games_impl(file, &state).await
 }
 
 fn remove_empty_games(db: &Connection) -> duckdb::Result<()> {
@@ -1432,14 +1542,12 @@ fn export_game(row: &duckdb::Row) -> duckdb::Result<String> {
     ))
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn export_to_pgn(
+pub async fn export_to_pgn_impl(
     file: PathBuf,
     dest_file: PathBuf,
-    state: tauri::State<'_, AppState>,
+    state: &AppState,
 ) -> Result<(), Error> {
-    let db_pool = get_duckdb_pool(&state, &file)?;
+    let db_pool = get_duckdb_pool(state, &file)?;
     let db = db_pool.get()?;
 
     let output_file = OpenOptions::new()
@@ -1468,18 +1576,49 @@ pub async fn export_to_pgn(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn export_to_pgn(
+    file: PathBuf,
+    dest_file: PathBuf,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), Error> {
+    export_to_pgn_impl(file, dest_file, &state).await
+}
+
+pub async fn delete_db_game_impl(
+    file: PathBuf,
+    game_id: i32,
+    state: &AppState,
+) -> Result<(), Error> {
+    let db_pool = get_duckdb_pool(state, &file)?;
+    let db = db_pool.get()?;
+    let _invalidate_caches = DatabaseCacheInvalidation::new(state, &file);
+
+    db.execute("DELETE FROM games WHERE id = ?;", params![game_id])?;
+
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn delete_db_game(
     file: PathBuf,
     game_id: i32,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), Error> {
-    let db_pool = get_duckdb_pool(&state, &file)?;
+    delete_db_game_impl(file, game_id, &state).await
+}
+
+pub async fn write_db_game_impl(
+    file: PathBuf,
+    game_id: i32,
+    pgn: String,
+    state: &AppState,
+) -> Result<(), Error> {
+    let db_pool = get_duckdb_pool(state, &file)?;
     let db = db_pool.get()?;
-    let _invalidate_caches = DatabaseCacheInvalidation::new(&state, &file);
 
-    db.execute("DELETE FROM games WHERE id = ?;", params![game_id])?;
-
-    Ok(())
+    let _invalidate_caches = DatabaseCacheInvalidation::new(state, &file);
+    update_game(&db, game_id, &pgn)
 }
 
 #[tauri::command]
@@ -1490,11 +1629,7 @@ pub async fn write_db_game(
     pgn: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), Error> {
-    let db_pool = get_duckdb_pool(&state, &file)?;
-    let db = db_pool.get()?;
-
-    let _invalidate_caches = DatabaseCacheInvalidation::new(&state, &file);
-    update_game(&db, game_id, &pgn)
+    write_db_game_impl(file, game_id, pgn, &state).await
 }
 
 fn update_game(db: &Connection, game_id: i32, pgn: &str) -> Result<(), Error> {
@@ -1518,17 +1653,15 @@ fn update_game(db: &Connection, game_id: i32, pgn: &str) -> Result<(), Error> {
     Ok(())
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn merge_players(
+pub async fn merge_players_impl(
     file: PathBuf,
     player1_name: String,
     player2_name: String,
-    state: tauri::State<'_, AppState>,
+    state: &AppState,
 ) -> Result<(), Error> {
-    let db_pool = get_duckdb_pool(&state, &file)?;
+    let db_pool = get_duckdb_pool(state, &file)?;
     let db = db_pool.get()?;
-    let _invalidate_caches = DatabaseCacheInvalidation::new(&state, &file);
+    let _invalidate_caches = DatabaseCacheInvalidation::new(state, &file);
 
     db.execute(
         "UPDATE games SET white = ? WHERE white = ?;",
@@ -1541,6 +1674,17 @@ pub async fn merge_players(
     )?;
 
     Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn merge_players(
+    file: PathBuf,
+    player1_name: String,
+    player2_name: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), Error> {
+    merge_players_impl(file, player1_name, player2_name, &state).await
 }
 
 #[cfg(test)]

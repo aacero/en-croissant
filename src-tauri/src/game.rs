@@ -28,6 +28,7 @@ use tokio::{
 use crate::{
     engine::{parse_fen_to_position, BaseEngine, EngineLog, EngineOption, GoMode, PlayersTime},
     error::Error,
+    runtime::{emit_event, SharedRuntime, TauriRuntime},
 };
 
 pub type GameId = String;
@@ -598,7 +599,7 @@ impl GameManager {
         &self,
         game_id: GameId,
         config: GameConfig,
-        app: AppHandle,
+        rt: SharedRuntime,
     ) -> Result<GameState, Error> {
         if let Some((_, old_game)) = self.games.remove(&game_id) {
             let mut game = old_game.write().await;
@@ -677,7 +678,7 @@ impl GameManager {
             controller,
             shutdown_rx,
             move_notify_rx,
-            app,
+            rt,
         ));
 
         Ok(state)
@@ -696,7 +697,7 @@ impl GameManager {
         &self,
         game_id: &str,
         uci: &str,
-        app: &AppHandle,
+        rt: &SharedRuntime,
     ) -> Result<GameState, Error> {
         let game = self
             .games
@@ -712,22 +713,28 @@ impl GameManager {
         let game_move = controller.apply_move(uci)?;
         let (white_time, black_time) = controller.get_current_times();
 
-        GameMoveEvent {
-            game_id: game_id.to_string(),
-            moves: controller.moves.clone(),
-            fen: game_move.fen_after,
-            white_time,
-            black_time,
-        }
-        .emit(app)?;
+        emit_event(
+            rt.as_ref(),
+            "game-move-event",
+            &GameMoveEvent {
+                game_id: game_id.to_string(),
+                moves: controller.moves.clone(),
+                fen: game_move.fen_after,
+                white_time,
+                black_time,
+            },
+        )?;
 
         if let GameStatus::Finished { result } = &controller.status {
-            GameOverEvent {
-                game_id: game_id.to_string(),
-                result: result.clone(),
-                moves: controller.moves.clone(),
-            }
-            .emit(app)?;
+            emit_event(
+                rt.as_ref(),
+                "game-over-event",
+                &GameOverEvent {
+                    game_id: game_id.to_string(),
+                    result: result.clone(),
+                    moves: controller.moves.clone(),
+                },
+            )?;
         } else if let Some(tx) = &controller.move_notify_tx {
             let _ = tx.try_send(());
         }
@@ -739,7 +746,7 @@ impl GameManager {
         &self,
         game_id: &str,
         ply: Option<usize>,
-        app: &AppHandle,
+        rt: &SharedRuntime,
     ) -> Result<GameState, Error> {
         let game = self
             .games
@@ -753,22 +760,28 @@ impl GameManager {
         let (white_time, black_time) = controller.get_current_times();
         let fen = Fen::from_position(&controller.position, EnPassantMode::Legal).to_string();
 
-        GameMoveEvent {
-            game_id: game_id.to_string(),
-            moves: controller.moves.clone(),
-            fen,
-            white_time,
-            black_time,
-        }
-        .emit(app)?;
+        emit_event(
+            rt.as_ref(),
+            "game-move-event",
+            &GameMoveEvent {
+                game_id: game_id.to_string(),
+                moves: controller.moves.clone(),
+                fen,
+                white_time,
+                black_time,
+            },
+        )?;
 
         if let GameStatus::Finished { result } = &controller.status {
-            GameOverEvent {
-                game_id: game_id.to_string(),
-                result: result.clone(),
-                moves: controller.moves.clone(),
-            }
-            .emit(app)?;
+            emit_event(
+                rt.as_ref(),
+                "game-over-event",
+                &GameOverEvent {
+                    game_id: game_id.to_string(),
+                    result: result.clone(),
+                    moves: controller.moves.clone(),
+                },
+            )?;
         } else if controller.is_engine_turn() {
             if let Some(tx) = &controller.move_notify_tx {
                 let _ = tx.try_send(());
@@ -782,7 +795,7 @@ impl GameManager {
         &self,
         game_id: &str,
         color: &str,
-        app: &AppHandle,
+        rt: &SharedRuntime,
     ) -> Result<GameState, Error> {
         let game = self
             .games
@@ -803,12 +816,15 @@ impl GameManager {
 
         controller.end_game(result.clone());
 
-        GameOverEvent {
-            game_id: game_id.to_string(),
-            result,
-            moves: controller.moves.clone(),
-        }
-        .emit(app)?;
+        emit_event(
+            rt.as_ref(),
+            "game-over-event",
+            &GameOverEvent {
+                game_id: game_id.to_string(),
+                result,
+                moves: controller.moves.clone(),
+            },
+        )?;
 
         Ok(controller.get_state())
     }
@@ -1200,13 +1216,13 @@ fn apply_opening_book(config: GameConfig) -> Result<OpeningBookResult, Error> {
 fn spawn_engine_task(
     game_id: &GameId,
     controller: &Arc<RwLock<GameController>>,
-    app: &AppHandle,
+    rt: &SharedRuntime,
 ) -> tokio::task::JoinHandle<Result<(), Error>> {
     let game_id_clone = game_id.clone();
     let controller_clone = controller.clone();
-    let app_clone = app.clone();
+    let rt_clone = rt.clone();
     tokio::spawn(
-        async move { request_engine_move(&game_id_clone, &controller_clone, &app_clone).await },
+        async move { request_engine_move(&game_id_clone, &controller_clone, &rt_clone).await },
     )
 }
 
@@ -1232,13 +1248,13 @@ async fn game_loop(
     controller: Arc<RwLock<GameController>>,
     mut shutdown_rx: watch::Receiver<bool>,
     mut move_notify_rx: tokio::sync::mpsc::Receiver<()>,
-    app: AppHandle,
+    rt: SharedRuntime,
 ) {
     let mut clock_interval = interval(Duration::from_millis(100));
     let mut engine_task: Option<tokio::task::JoinHandle<Result<(), Error>>> = None;
 
     if maybe_start_engine(&controller, &engine_task).await {
-        engine_task = Some(spawn_engine_task(&game_id, &controller, &app));
+        engine_task = Some(spawn_engine_task(&game_id, &controller, &rt));
     }
 
     loop {
@@ -1267,7 +1283,7 @@ async fn game_loop(
                 match result {
                     Some(Ok(Ok(()))) => {
                         if maybe_start_engine(&controller, &engine_task).await {
-                            engine_task = Some(spawn_engine_task(&game_id, &controller, &app));
+                            engine_task = Some(spawn_engine_task(&game_id, &controller, &rt));
                         }
                     }
                     Some(Ok(Err(e))) => {
@@ -1280,7 +1296,7 @@ async fn game_loop(
                             GameResult::WhiteWins { reason: GameEndReason::Abandonment }
                         };
                         ctrl.end_game(result.clone());
-                        let _ = GameOverEvent { game_id: game_id.clone(), result, moves: ctrl.moves.clone() }.emit(&app);
+                        let _ = emit_event(rt.as_ref(), "game-over-event", &GameOverEvent { game_id: game_id.clone(), result, moves: ctrl.moves.clone() });
                         break;
                     }
                     Some(Err(_join_error)) => {
@@ -1292,7 +1308,7 @@ async fn game_loop(
                             GameResult::WhiteWins { reason: GameEndReason::Abandonment }
                         };
                         ctrl.end_game(result.clone());
-                        let _ = GameOverEvent { game_id: game_id.clone(), result, moves: ctrl.moves.clone() }.emit(&app);
+                        let _ = emit_event(rt.as_ref(), "game-over-event", &GameOverEvent { game_id: game_id.clone(), result, moves: ctrl.moves.clone() });
                         break;
                     }
                     None => unreachable!(),
@@ -1301,7 +1317,7 @@ async fn game_loop(
 
             _ = move_notify_rx.recv() => {
                 if engine_task.is_none() && maybe_start_engine(&controller, &engine_task).await {
-                    engine_task = Some(spawn_engine_task(&game_id, &controller, &app));
+                    engine_task = Some(spawn_engine_task(&game_id, &controller, &rt));
                 }
             }
 
@@ -1317,16 +1333,20 @@ async fn game_loop(
 
                     if let Some(result) = ctrl.check_timeout() {
                         ctrl.end_game(result.clone());
-                        let _ = GameOverEvent { game_id: game_id.clone(), result, moves: ctrl.moves.clone() }.emit(&app);
+                        let _ = emit_event(rt.as_ref(), "game-over-event", &GameOverEvent { game_id: game_id.clone(), result, moves: ctrl.moves.clone() });
                         break;
                     }
 
                     let (white_time, black_time) = ctrl.get_current_times();
-                    let _ = ClockUpdateEvent {
-                        game_id: game_id.clone(),
-                        white_time,
-                        black_time,
-                    }.emit(&app);
+                    let _ = emit_event(
+                        rt.as_ref(),
+                        "clock-update-event",
+                        &ClockUpdateEvent {
+                            game_id: game_id.clone(),
+                            white_time,
+                            black_time,
+                        },
+                    );
 
                     is_finished = ctrl.status != GameStatus::Playing;
                 }
@@ -1394,7 +1414,7 @@ fn try_polyglot_book_move(controller: &GameController) -> Option<String> {
 async fn request_engine_move(
     game_id: &str,
     controller: &Arc<RwLock<GameController>>,
-    app: &AppHandle,
+    rt: &SharedRuntime,
 ) -> Result<(), Error> {
     // Try polyglot book move first (only for engine turns with a loaded book)
     {
@@ -1414,22 +1434,28 @@ async fn request_engine_move(
             let game_move = ctrl.apply_move(&book_uci)?;
             let (white_time, black_time) = ctrl.get_current_times();
 
-            GameMoveEvent {
-                game_id: game_id.to_string(),
-                moves: ctrl.moves.clone(),
-                fen: game_move.fen_after,
-                white_time,
-                black_time,
-            }
-            .emit(app)?;
+            emit_event(
+                rt.as_ref(),
+                "game-move-event",
+                &GameMoveEvent {
+                    game_id: game_id.to_string(),
+                    moves: ctrl.moves.clone(),
+                    fen: game_move.fen_after,
+                    white_time,
+                    black_time,
+                },
+            )?;
 
             if let GameStatus::Finished { result } = &ctrl.status {
-                GameOverEvent {
-                    game_id: game_id.to_string(),
-                    result: result.clone(),
-                    moves: ctrl.moves.clone(),
-                }
-                .emit(app)?;
+                emit_event(
+                    rt.as_ref(),
+                    "game-over-event",
+                    &GameOverEvent {
+                        game_id: game_id.to_string(),
+                        result: result.clone(),
+                        moves: ctrl.moves.clone(),
+                    },
+                )?;
             }
 
             return Ok(());
@@ -1508,25 +1534,41 @@ async fn request_engine_move(
     let game_move = ctrl.apply_move(&best_move)?;
     let (white_time, black_time) = ctrl.get_current_times();
 
-    GameMoveEvent {
-        game_id: game_id.to_string(),
-        moves: ctrl.moves.clone(),
-        fen: game_move.fen_after,
-        white_time,
-        black_time,
-    }
-    .emit(app)?;
+    emit_event(
+        rt.as_ref(),
+        "game-move-event",
+        &GameMoveEvent {
+            game_id: game_id.to_string(),
+            moves: ctrl.moves.clone(),
+            fen: game_move.fen_after,
+            white_time,
+            black_time,
+        },
+    )?;
 
     if let GameStatus::Finished { result } = &ctrl.status {
-        GameOverEvent {
-            game_id: game_id.to_string(),
-            result: result.clone(),
-            moves: ctrl.moves.clone(),
-        }
-        .emit(app)?;
+        emit_event(
+            rt.as_ref(),
+            "game-over-event",
+            &GameOverEvent {
+                game_id: game_id.to_string(),
+                result: result.clone(),
+                moves: ctrl.moves.clone(),
+            },
+        )?;
     }
 
     Ok(())
+}
+
+pub async fn start_game_impl(
+    game_id: String,
+    config: GameConfig,
+    rt: SharedRuntime,
+    state: &crate::AppState,
+) -> Result<GameState, Error> {
+    info!("Starting game with ID {}", game_id);
+    state.game_manager.start_game(game_id, config, rt).await
 }
 
 #[tauri::command]
@@ -1537,8 +1579,14 @@ pub async fn start_game(
     app: AppHandle,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<GameState, Error> {
-    info!("Starting game with ID {}", game_id);
-    state.game_manager.start_game(game_id, config, app).await
+    start_game_impl(game_id, config, TauriRuntime::shared(app), &state).await
+}
+
+pub async fn get_game_state_impl(
+    game_id: String,
+    state: &crate::AppState,
+) -> Result<GameState, Error> {
+    state.game_manager.get_game_state(&game_id).await
 }
 
 #[tauri::command]
@@ -1547,7 +1595,16 @@ pub async fn get_game_state(
     game_id: String,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<GameState, Error> {
-    state.game_manager.get_game_state(&game_id).await
+    get_game_state_impl(game_id, &state).await
+}
+
+pub async fn make_game_move_impl(
+    game_id: String,
+    uci: String,
+    rt: SharedRuntime,
+    state: &crate::AppState,
+) -> Result<GameState, Error> {
+    state.game_manager.make_move(&game_id, &uci, &rt).await
 }
 
 #[tauri::command]
@@ -1558,7 +1615,19 @@ pub async fn make_game_move(
     app: AppHandle,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<GameState, Error> {
-    state.game_manager.make_move(&game_id, &uci, &app).await
+    make_game_move_impl(game_id, uci, TauriRuntime::shared(app), &state).await
+}
+
+pub async fn take_back_game_move_impl(
+    game_id: String,
+    ply: Option<u32>,
+    rt: SharedRuntime,
+    state: &crate::AppState,
+) -> Result<GameState, Error> {
+    state
+        .game_manager
+        .take_back_move(&game_id, ply.map(|ply| ply as usize), &rt)
+        .await
 }
 
 #[tauri::command]
@@ -1569,10 +1638,16 @@ pub async fn take_back_game_move(
     app: AppHandle,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<GameState, Error> {
-    state
-        .game_manager
-        .take_back_move(&game_id, ply.map(|ply| ply as usize), &app)
-        .await
+    take_back_game_move_impl(game_id, ply, TauriRuntime::shared(app), &state).await
+}
+
+pub async fn resign_game_impl(
+    game_id: String,
+    color: String,
+    rt: SharedRuntime,
+    state: &crate::AppState,
+) -> Result<GameState, Error> {
+    state.game_manager.resign(&game_id, &color, &rt).await
 }
 
 #[tauri::command]
@@ -1583,7 +1658,11 @@ pub async fn resign_game(
     app: AppHandle,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<GameState, Error> {
-    state.game_manager.resign(&game_id, &color, &app).await
+    resign_game_impl(game_id, color, TauriRuntime::shared(app), &state).await
+}
+
+pub async fn abort_game_impl(game_id: String, state: &crate::AppState) -> Result<(), Error> {
+    state.game_manager.abort_game(&game_id).await
 }
 
 #[tauri::command]
@@ -1592,7 +1671,15 @@ pub async fn abort_game(
     game_id: String,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<(), Error> {
-    state.game_manager.abort_game(&game_id).await
+    abort_game_impl(game_id, &state).await
+}
+
+pub async fn get_game_engine_logs_impl(
+    game_id: String,
+    color: String,
+    state: &crate::AppState,
+) -> Result<Vec<EngineLog>, Error> {
+    state.game_manager.get_engine_logs(&game_id, &color).await
 }
 
 #[tauri::command]
@@ -1602,5 +1689,5 @@ pub async fn get_game_engine_logs(
     color: String,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<Vec<EngineLog>, Error> {
-    state.game_manager.get_engine_logs(&game_id, &color).await
+    get_game_engine_logs_impl(game_id, color, &state).await
 }

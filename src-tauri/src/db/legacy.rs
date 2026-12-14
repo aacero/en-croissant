@@ -1,6 +1,7 @@
 //! Read the released SQLite format without ever modifying the source database.
 use super::{annotations, legacy_encoding, pgn, DatabaseInfo};
 use crate::error::Error;
+use crate::runtime::{emit_event, SharedRuntime, TauriRuntime};
 use duckdb::{appender_params_from_iter, params, Connection};
 use rusqlite::{Connection as Sqlite, OpenFlags, OptionalExtension};
 use std::{
@@ -10,7 +11,6 @@ use std::{
     path::{Path, PathBuf},
     time::Instant,
 };
-use tauri::Emitter;
 
 fn invalid(message: impl Into<String>) -> Error {
     std::io::Error::new(std::io::ErrorKind::InvalidData, message.into()).into()
@@ -160,6 +160,25 @@ fn convert(
     Ok(count)
 }
 
+pub async fn convert_legacy_database_impl(
+    file: PathBuf,
+    dest_file: PathBuf,
+    rt: SharedRuntime,
+) -> Result<(), Error> {
+    let start = Instant::now();
+    convert_file(&file, &dest_file, |count| {
+        let _ = emit_event(
+            rt.as_ref(),
+            "convert_progress",
+            &(
+                count,
+                start.elapsed().as_millis() as u32,
+                Option::<String>::None,
+            ),
+        );
+    })
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn convert_legacy_database(
@@ -167,17 +186,7 @@ pub async fn convert_legacy_database(
     dest_file: PathBuf,
     app: tauri::AppHandle,
 ) -> Result<(), Error> {
-    let start = Instant::now();
-    convert_file(&file, &dest_file, |count| {
-        let _ = app.emit(
-            "convert_progress",
-            (
-                count,
-                start.elapsed().as_millis() as u32,
-                Option::<String>::None,
-            ),
-        );
-    })
+    convert_legacy_database_impl(file, dest_file, TauriRuntime::shared(app)).await
 }
 
 fn convert_file(file: &Path, dest_file: &Path, progress: impl FnMut(u32)) -> Result<(), Error> {

@@ -270,14 +270,11 @@ pub struct ProgressPayload {
     pub finished: bool,
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn search_position(
+pub async fn search_position_impl(
     file: PathBuf,
     query: GameQuery,
-    _app: tauri::AppHandle,
     _tab_id: String,
-    state: tauri::State<'_, AppState>,
+    state: &AppState,
 ) -> Result<(Vec<PositionStats>, Vec<NormalizedGame>), Error> {
     let Some(position_query) = query.position.as_ref() else {
         return Ok((vec![], vec![]));
@@ -288,10 +285,10 @@ pub async fn search_position(
     }
 
     let reference_position = reference_position(&position_query.fen)?;
-    let db_pool = get_duckdb_pool(&state, &file)?;
+    let db_pool = get_duckdb_pool(state, &file)?;
     let where_sql = position_filters(&query);
     let key = position_cache_key(&reference_position, &where_sql);
-    let entry = position_cache(&state, &file)
+    let entry = position_cache(state, &file)
         .lock()
         .map_err(|_| std::io::Error::other("position cache mutex poisoned"))?
         .entry(key);
@@ -322,6 +319,18 @@ pub async fn search_position(
     })
     .await
     .map_err(|err| std::io::Error::other(err.to_string()))?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn search_position(
+    file: PathBuf,
+    query: GameQuery,
+    _app: tauri::AppHandle,
+    tab_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<(Vec<PositionStats>, Vec<NormalizedGame>), Error> {
+    search_position_impl(file, query, tab_id, &state).await
 }
 
 fn query_position_stats(
@@ -360,7 +369,7 @@ fn query_position_stats(
 pub async fn is_position_in_db(
     file: PathBuf,
     query: GameQuery,
-    state: tauri::State<'_, AppState>,
+    state: &AppState,
 ) -> Result<bool, Error> {
     let Some(position_query) = query.position.as_ref() else {
         return Ok(false);
@@ -373,8 +382,8 @@ pub async fn is_position_in_db(
     let position = reference_position(&position_query.fen)?;
     let filters = position_filters(&query);
     let key = position_cache_key(&position, &filters);
-    let db_pool = get_duckdb_pool(&state, &file)?;
-    let cache = position_cache(&state, &file);
+    let db_pool = get_duckdb_pool(state, &file)?;
+    let cache = position_cache(state, &file);
     if let Some(stats) = cache
         .lock()
         .map_err(|_| std::io::Error::other("position cache mutex poisoned"))?

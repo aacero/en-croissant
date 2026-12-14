@@ -6,6 +6,19 @@ authors = ["Francisco Salgueiro <fgcdbs@gmail.com>"]
 license = "GPL-3.0-only"
 repository = "https://github.com/franciscoBSalgueiro/en-croissant"
 edition = "2021"
+default-run = "en-croissant"
+
+[lib]
+name = "en_croissant"
+path = "src/lib.rs"
+
+[[bin]]
+name = "en-croissant"
+path = "src/main.rs"
+
+[[bin]]
+name = "en-croissant-web"
+path = "src/bin/en-croissant-web.rs"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 

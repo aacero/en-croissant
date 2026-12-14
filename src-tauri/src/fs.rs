@@ -16,16 +16,15 @@ use futures_util::StreamExt;
 
 use crate::error::Error;
 use crate::progress::update_progress;
+use crate::runtime::{SharedRuntime, TauriRuntime};
 use crate::AppState;
 
-#[tauri::command]
-#[specta::specta]
-pub async fn download_file(
+pub async fn download_file_impl(
     id: String,
     url: String,
     path: PathBuf,
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
+    rt: SharedRuntime,
+    state: &AppState,
     token: Option<String>,
     finalize: Option<bool>,
     total_size: Option<u32>,
@@ -58,7 +57,7 @@ pub async fn download_file(
         downloaded += chunk.len() as u64;
         if let Some(total_size) = total_size {
             let progress = ((downloaded as f32 / total_size as f32) * 100.0).min(100.0);
-            update_progress(&state.progress_state, &app, id.clone(), progress, false)?;
+            update_progress(&state.progress_state, rt.as_ref(), id.clone(), progress, false)?;
         }
     }
 
@@ -79,10 +78,35 @@ pub async fn download_file(
     }
 
     if finalize {
-        update_progress(&state.progress_state, &app, id, 100.0, true)?;
+        update_progress(&state.progress_state, rt.as_ref(), id, 100.0, true)?;
     }
     // remove_file(&path).await;
     Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn download_file(
+    id: String,
+    url: String,
+    path: PathBuf,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    token: Option<String>,
+    finalize: Option<bool>,
+    total_size: Option<u32>,
+) -> Result<(), Error> {
+    download_file_impl(
+        id,
+        url,
+        path,
+        TauriRuntime::shared(app),
+        &state,
+        token,
+        finalize,
+        total_size,
+    )
+    .await
 }
 
 fn unpack_tar_gz(path: &Path, file: Vec<u8>) -> Result<(), Error> {

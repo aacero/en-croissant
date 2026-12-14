@@ -151,12 +151,7 @@ fn ignore_bom(reader: &mut BufReader<File>) -> io::Result<u64> {
     Ok(3)
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn count_pgn_games(
-    file: PathBuf,
-    state: tauri::State<'_, AppState>,
-) -> Result<i32, Error> {
+pub async fn count_pgn_games_impl(file: PathBuf, state: &AppState) -> Result<i32, Error> {
     let files_string = file.to_string_lossy().to_string();
 
     let file = File::open(&file)?;
@@ -184,17 +179,24 @@ pub async fn count_pgn_games(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn read_games(
+pub async fn count_pgn_games(
+    file: PathBuf,
+    state: tauri::State<'_, AppState>,
+) -> Result<i32, Error> {
+    count_pgn_games_impl(file, &state).await
+}
+
+pub async fn read_games_impl(
     file: PathBuf,
     start: i32,
     end: i32,
-    state: tauri::State<'_, AppState>,
+    state: &AppState,
 ) -> Result<Vec<String>, Error> {
     let file_r = File::open(&file)?;
 
     let mut parser = PgnParser::new(file_r.try_clone()?);
 
-    parser.offset_by_index(start as usize, &state, &file.to_string_lossy().to_string())?;
+    parser.offset_by_index(start as usize, state, &file.to_string_lossy().to_string())?;
 
     let mut games: Vec<String> = Vec::with_capacity((end - start) as usize);
 
@@ -210,16 +212,21 @@ pub async fn read_games(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn delete_game(
+pub async fn read_games(
     file: PathBuf,
-    n: i32,
+    start: i32,
+    end: i32,
     state: tauri::State<'_, AppState>,
-) -> Result<(), Error> {
+) -> Result<Vec<String>, Error> {
+    read_games_impl(file, start, end, &state).await
+}
+
+pub async fn delete_game_impl(file: PathBuf, n: i32, state: &AppState) -> Result<(), Error> {
     let file_r = File::open(&file)?;
 
     let mut parser = PgnParser::new(file_r.try_clone()?);
 
-    parser.offset_by_index(n as usize, &state, &file.to_string_lossy().to_string())?;
+    parser.offset_by_index(n as usize, state, &file.to_string_lossy().to_string())?;
 
     let starting_bytes = parser.position()?;
 
@@ -233,6 +240,16 @@ pub async fn delete_game(
     Ok(())
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_game(
+    file: PathBuf,
+    n: i32,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), Error> {
+    delete_game_impl(file, n, &state).await
+}
+
 fn write_to_end<R: Read>(reader: &mut R, writer: &mut File) -> io::Result<()> {
     io::copy(reader, writer)?;
     let end = writer.stream_position()?;
@@ -240,13 +257,11 @@ fn write_to_end<R: Read>(reader: &mut R, writer: &mut File) -> io::Result<()> {
     Ok(())
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn write_game(
+pub async fn write_game_impl(
     file_path: String,
     n: i32,
     pgn: String,
-    state: tauri::State<'_, AppState>,
+    state: &AppState,
 ) -> Result<(), Error> {
     let file = PathBuf::from(file_path);
     if !file.exists() {
@@ -262,7 +277,7 @@ pub async fn write_game(
     file_r.seek(SeekFrom::Start(0))?;
     let mut parser = PgnParser::new(file_r.try_clone()?);
 
-    parser.offset_by_index(n as usize, &state, &file.to_string_lossy().to_string())?;
+    parser.offset_by_index(n as usize, state, &file.to_string_lossy().to_string())?;
 
     tmpf.seek(SeekFrom::Start(parser.position()?))?;
     tmpf.write_all(pgn.as_bytes())?;
@@ -276,4 +291,15 @@ pub async fn write_game(
     write_to_end(&mut tmpf, &mut file_w)?;
 
     Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn write_game(
+    file_path: String,
+    n: i32,
+    pgn: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), Error> {
+    write_game_impl(file_path, n, pgn, &state).await
 }

@@ -26,13 +26,14 @@ use vampirc_uci::{
     UciInfoAttribute, UciMessage, UciOptionConfig,
 };
 
+pub use crate::engine::{EngineOption, GoMode};
+
 use crate::{
     db::{is_position_in_db, GameQuery, PositionQueryJs},
-    engine::{
-        parse_fen_and_apply_moves, BaseEngine, EngineLog, EngineOption, EngineReader, GoMode,
-    },
+    engine::{parse_fen_and_apply_moves, BaseEngine, EngineLog, EngineReader},
     error::Error,
     progress::update_progress,
+    runtime::{emit_event, SharedRuntime, TauriRuntime},
     AppState,
 };
 
@@ -254,9 +255,7 @@ pub struct EngineOptions {
     pub extra_options: Vec<EngineOption>,
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn kill_engines(tab: String, state: tauri::State<'_, AppState>) -> Result<(), Error> {
+pub async fn kill_engines_impl(tab: String, state: &AppState) -> Result<(), Error> {
     let keys: Vec<_> = state
         .engine_processes
         .iter()
@@ -277,10 +276,14 @@ pub async fn kill_engines(tab: String, state: tauri::State<'_, AppState>) -> Res
 
 #[tauri::command]
 #[specta::specta]
-pub async fn kill_engine(
+pub async fn kill_engines(tab: String, state: tauri::State<'_, AppState>) -> Result<(), Error> {
+    kill_engines_impl(tab, &state).await
+}
+
+pub async fn kill_engine_impl(
     engine: String,
     tab: String,
-    state: tauri::State<'_, AppState>,
+    state: &AppState,
 ) -> Result<(), Error> {
     let key = (tab, engine);
     if let Some(process) = state.engine_processes.get(&key) {
@@ -289,12 +292,21 @@ pub async fn kill_engine(
     }
     Ok(())
 }
+
 #[tauri::command]
 #[specta::specta]
-pub async fn stop_engine(
+pub async fn kill_engine(
     engine: String,
     tab: String,
     state: tauri::State<'_, AppState>,
+) -> Result<(), Error> {
+    kill_engine_impl(engine, tab, &state).await
+}
+
+pub async fn stop_engine_impl(
+    engine: String,
+    tab: String,
+    state: &AppState,
 ) -> Result<(), Error> {
     let key = (tab, engine);
     if let Some(process) = state.engine_processes.get(&key) {
@@ -306,10 +318,18 @@ pub async fn stop_engine(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_engine_logs(
+pub async fn stop_engine(
     engine: String,
     tab: String,
     state: tauri::State<'_, AppState>,
+) -> Result<(), Error> {
+    stop_engine_impl(engine, tab, &state).await
+}
+
+pub async fn get_engine_logs_impl(
+    engine: String,
+    tab: String,
+    state: &AppState,
 ) -> Result<Vec<EngineLog>, Error> {
     let key = (tab, engine);
     if let Some(process) = state.engine_processes.get(&key) {
@@ -322,14 +342,22 @@ pub async fn get_engine_logs(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_best_moves(
+pub async fn get_engine_logs(
+    engine: String,
+    tab: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<EngineLog>, Error> {
+    get_engine_logs_impl(engine, tab, &state).await
+}
+
+pub async fn get_best_moves_impl(
     id: String,
     engine: String,
     tab: String,
     go_mode: GoMode,
     options: EngineOptions,
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
+    rt: SharedRuntime,
+    state: &AppState,
 ) -> Result<Option<(f32, Vec<BestMoves>)>, Error> {
     let path = PathBuf::from(&engine);
 
@@ -415,15 +443,15 @@ pub async fn get_best_moves(
                                     proc.last_best_moves = proc.best_moves.clone();
                                     proc.last_progress = progress as f32;
                                     if lim.check().is_ok() {
-                                        BestMovesPayload {
+                                        let payload = BestMovesPayload {
                                             best_lines: proc.best_moves.clone(),
                                             engine: id.clone(),
                                             tab: tab.clone(),
                                             fen: proc.options.fen.clone(),
                                             moves: proc.options.moves.clone(),
                                             progress,
-                                        }
-                                        .emit(&app)?;
+                                        };
+                                        emit_event(rt.as_ref(), "best-moves-payload", &payload)?;
                                     }
                                 }
                                 proc.best_moves.clear();
@@ -439,15 +467,15 @@ pub async fn get_best_moves(
                 }
             }
             UciMessage::BestMove { .. } => {
-                BestMovesPayload {
+                let payload = BestMovesPayload {
                     best_lines: proc.last_best_moves.clone(),
                     engine: id.clone(),
                     tab: tab.clone(),
                     fen: proc.options.fen.clone(),
                     moves: proc.options.moves.clone(),
                     progress: 100.0,
-                }
-                .emit(&app)?;
+                };
+                emit_event(rt.as_ref(), "best-moves-payload", &payload)?;
                 proc.last_progress = 100.0;
                 proc.running = false;
             }
@@ -458,6 +486,20 @@ pub async fn get_best_moves(
     info!("Engine process finished: tab: {}, engine: {}", tab, engine);
     state.engine_processes.remove(&key);
     Ok(None)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_best_moves(
+    id: String,
+    engine: String,
+    tab: String,
+    go_mode: GoMode,
+    options: EngineOptions,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<(f32, Vec<BestMoves>)>, Error> {
+    get_best_moves_impl(id, engine, tab, go_mode, options, TauriRuntime::shared(app), &state).await
 }
 
 #[derive(Serialize, Debug, Default, Type)]
@@ -477,9 +519,7 @@ pub struct AnalysisOptions {
     pub reversed: bool,
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn cancel_analysis(id: String, state: tauri::State<'_, AppState>) -> Result<(), Error> {
+pub async fn cancel_analysis_impl(id: String, state: &AppState) -> Result<(), Error> {
     if let Some(flag) = state.analysis_cancel_flags.get(&id) {
         flag.store(true, Ordering::SeqCst);
     }
@@ -488,14 +528,18 @@ pub async fn cancel_analysis(id: String, state: tauri::State<'_, AppState>) -> R
 
 #[tauri::command]
 #[specta::specta]
-pub async fn analyze_game(
+pub async fn cancel_analysis(id: String, state: tauri::State<'_, AppState>) -> Result<(), Error> {
+    cancel_analysis_impl(id, &state).await
+}
+
+pub async fn analyze_game_impl(
     id: String,
     engine: String,
     go_mode: GoMode,
     options: AnalysisOptions,
     uci_options: Vec<EngineOption>,
-    state: tauri::State<'_, AppState>,
-    app: tauri::AppHandle,
+    state: &AppState,
+    rt: SharedRuntime,
 ) -> Result<Vec<MoveAnalysis>, Error> {
     let cancel_flag = Arc::new(AtomicBool::new(false));
     state
@@ -551,7 +595,7 @@ pub async fn analyze_game(
 
         update_progress(
             &state.progress_state,
-            &app,
+            rt.as_ref(),
             id.clone(),
             (i as f32 / fens.len() as f32) * 100.0,
             false,
@@ -632,7 +676,7 @@ pub async fn analyze_game(
                 analysis.novelty = !is_position_in_db(
                     reference,
                     GameQuery::new().position(query.clone()).clone(),
-                    state.clone(),
+                    state,
                 )
                 .await?;
                 if analysis.novelty {
@@ -643,9 +687,32 @@ pub async fn analyze_game(
             }
         }
     }
-    update_progress(&state.progress_state, &app, id.clone(), 100.0, true)?;
+    update_progress(&state.progress_state, rt.as_ref(), id.clone(), 100.0, true)?;
     state.analysis_cancel_flags.remove(&id);
     Ok(analysis)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn analyze_game(
+    id: String,
+    engine: String,
+    go_mode: GoMode,
+    options: AnalysisOptions,
+    uci_options: Vec<EngineOption>,
+    state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<Vec<MoveAnalysis>, Error> {
+    analyze_game_impl(
+        id,
+        engine,
+        go_mode,
+        options,
+        uci_options,
+        &state,
+        TauriRuntime::shared(app),
+    )
+    .await
 }
 
 fn count_material(position: &Chess) -> i32 {

@@ -4,21 +4,23 @@ use candle_nn::{
 };
 use image::{ImageReader, Limits, RgbImage};
 use std::{path::Path, sync::Mutex};
-use tauri::Manager;
+
+use crate::runtime::{SharedRuntime, TauriRuntime};
+
+pub async fn recognize_chess_image_impl(rt: SharedRuntime, path: String) -> Result<String, String> {
+    let model = rt
+        .resource_dir()
+        .map_err(|e| e.to_string())?
+        .join("vision/chessq-lite-v4.safetensors");
+    tokio::task::spawn_blocking(move || recognize(&path, &model))
+        .await
+        .map_err(|e| format!("Image recognition task failed: {e}"))?
+}
 
 #[tauri::command]
 #[specta::specta]
 pub async fn recognize_chess_image(app: tauri::AppHandle, path: String) -> Result<String, String> {
-    let model = app
-        .path()
-        .resolve(
-            "vision/chessq-lite-v4.safetensors",
-            tauri::path::BaseDirectory::Resource,
-        )
-        .map_err(|e| e.to_string())?;
-    tokio::task::spawn_blocking(move || recognize(&path, &model))
-        .await
-        .map_err(|e| format!("Image recognition task failed: {e}"))?
+    recognize_chess_image_impl(TauriRuntime::shared(app), path).await
 }
 
 const SIZE: usize = 644;

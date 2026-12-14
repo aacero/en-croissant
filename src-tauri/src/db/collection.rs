@@ -33,6 +33,16 @@ impl Drop for SelectedIds<'_> {
     }
 }
 
+pub async fn collection_ids_impl(
+    file: PathBuf,
+    query: GameQuery,
+    state: &AppState,
+) -> Result<Vec<i32>, Error> {
+    let pool = get_duckdb_pool(state, &file)?;
+    let db = pool.get()?;
+    matching_ids(&db, &query)
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn collection_ids(
@@ -40,9 +50,7 @@ pub async fn collection_ids(
     query: GameQuery,
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<i32>, Error> {
-    let pool = get_duckdb_pool(&state, &file)?;
-    let db = pool.get()?;
-    matching_ids(&db, &query)
+    collection_ids_impl(file, query, &state).await
 }
 
 fn matching_ids(db: &Connection, query: &GameQuery) -> Result<Vec<i32>, Error> {
@@ -61,6 +69,18 @@ fn matching_ids(db: &Connection, query: &GameQuery) -> Result<Vec<i32>, Error> {
     Ok(ids)
 }
 
+pub async fn delete_collection_impl(
+    file: PathBuf,
+    ids: Vec<i32>,
+    state: &AppState,
+) -> Result<usize, Error> {
+    let pool = get_duckdb_pool(state, &file)?;
+    let mut db = pool.get()?;
+    let changed = delete_ids(&mut db, &ids)?;
+    let _invalidate = DatabaseCacheInvalidation::new(state, &file);
+    Ok(changed)
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_collection(
@@ -68,11 +88,7 @@ pub async fn delete_collection(
     ids: Vec<i32>,
     state: tauri::State<'_, AppState>,
 ) -> Result<usize, Error> {
-    let pool = get_duckdb_pool(&state, &file)?;
-    let mut db = pool.get()?;
-    let changed = delete_ids(&mut db, &ids)?;
-    let _invalidate = DatabaseCacheInvalidation::new(&state, &file);
-    Ok(changed)
+    delete_collection_impl(file, ids, &state).await
 }
 
 fn delete_ids(db: &mut Connection, ids: &[i32]) -> Result<usize, Error> {
@@ -102,18 +118,16 @@ fn delete_ids(db: &mut Connection, ids: &[i32]) -> Result<usize, Error> {
     Ok(changed)
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn export_collection(
+pub async fn export_collection_impl(
     file: PathBuf,
     ids: Vec<i32>,
     destination: PathBuf,
-    state: tauri::State<'_, AppState>,
+    state: &AppState,
 ) -> Result<(), Error> {
     if destination == file || destination.canonicalize().ok() == file.canonicalize().ok() {
         return Err(std::io::Error::other("Choose a different output file.").into());
     }
-    let pool = get_duckdb_pool(&state, &file)?;
+    let pool = get_duckdb_pool(state, &file)?;
     let db = pool.get()?;
     if !destination
         .extension()
@@ -132,6 +146,17 @@ pub async fn export_collection(
     Ok(())
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn export_collection(
+    file: PathBuf,
+    ids: Vec<i32>,
+    destination: PathBuf,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), Error> {
+    export_collection_impl(file, ids, destination, &state).await
+}
+
 fn write_pgn(db: &Connection, ids: &[i32], writer: &mut impl Write) -> Result<(), Error> {
     let selection = SelectedIds::new(db, ids)?;
     let mut stmt = db.prepare(&format!("SELECT *, strftime(utc_timestamp, '%Y.%m.%d') AS date, strftime(utc_timestamp, '%H:%M:%S') AS time FROM games WHERE {} ORDER BY id", selection.predicate()))?;
@@ -141,14 +166,12 @@ fn write_pgn(db: &Connection, ids: &[i32], writer: &mut impl Write) -> Result<()
     Ok(())
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn copy_collection(
+pub async fn copy_collection_impl(
     file: PathBuf,
     ids: Vec<i32>,
     destination: PathBuf,
     create: bool,
-    state: tauri::State<'_, AppState>,
+    state: &AppState,
 ) -> Result<usize, Error> {
     if create && destination.exists() {
         return Err(
@@ -158,7 +181,7 @@ pub async fn copy_collection(
     if !create && !destination.exists() {
         return Err(std::io::Error::other("The destination database no longer exists.").into());
     }
-    let source_pool = get_duckdb_pool(&state, &file)?;
+    let source_pool = get_duckdb_pool(state, &file)?;
     let source = source_pool.get()?;
     if create {
         // Build privately and publish only after the transaction succeeds. The
@@ -181,11 +204,23 @@ pub async fn copy_collection(
         }
         return Ok(count);
     }
-    let target_pool = get_duckdb_pool(&state, &destination)?;
+    let target_pool = get_duckdb_pool(state, &destination)?;
     let mut target = target_pool.get()?;
     let count = copy_ids(&source, &mut target, &ids, create)?;
-    let _invalidate = DatabaseCacheInvalidation::new(&state, &destination);
+    let _invalidate = DatabaseCacheInvalidation::new(state, &destination);
     Ok(count)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn copy_collection(
+    file: PathBuf,
+    ids: Vec<i32>,
+    destination: PathBuf,
+    create: bool,
+    state: tauri::State<'_, AppState>,
+) -> Result<usize, Error> {
+    copy_collection_impl(file, ids, destination, create, &state).await
 }
 
 fn copy_ids(

@@ -9,10 +9,11 @@ use std::{
     net::{SocketAddr, TcpListener},
     sync::Arc,
 };
-use tauri::{Emitter, Manager};
-use tauri_plugin_opener::OpenerExt;
-
-use crate::{error::Error, AppState};
+use crate::{
+    error::Error,
+    runtime::{SharedRuntime, TauriRuntime},
+    AppState,
+};
 
 type LichessClient =
     BasicClient<EndpointSet, EndpointNotSet, EndpointNotSet, EndpointNotSet, EndpointSet>;
@@ -61,12 +62,10 @@ impl Default for AuthState {
     }
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn authenticate(
+pub async fn authenticate_impl(
     username: String,
-    state: tauri::State<'_, AppState>,
-    app: tauri::AppHandle,
+    state: &AppState,
+    rt: SharedRuntime,
 ) -> Result<(), Error> {
     info!("Authenticating user {}", username);
     let (auth_url, _) = state
@@ -77,9 +76,20 @@ pub async fn authenticate(
         .add_extra_param("username", username)
         .set_pkce_challenge(state.auth.pkce.0.clone())
         .url();
-    app.opener().open_url(auth_url.as_str(), None::<&str>)?;
-    let _server_handle = tauri::async_runtime::spawn(async move { run_server(app).await });
+    rt.open_url(auth_url.as_str())?;
+    let auth = state.auth.clone();
+    let _server_handle = tokio::spawn(async move { run_server(auth, rt).await });
     Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn authenticate(
+    username: String,
+    state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<(), Error> {
+    authenticate_impl(username, &state, TauriRuntime::shared(app)).await
 }
 
 #[derive(Deserialize)]
@@ -88,11 +98,17 @@ struct CallbackQuery {
     state: CsrfToken,
 }
 
+#[derive(Clone)]
+struct OAuthCallbackCtx {
+    auth: AuthState,
+    rt: SharedRuntime,
+}
+
 async fn authorize(
-    app: Extension<tauri::AppHandle>,
+    ctx: Extension<OAuthCallbackCtx>,
     query: Query<CallbackQuery>,
 ) -> impl IntoResponse {
-    let auth = &app.state::<AppState>().auth;
+    let auth = &ctx.auth;
 
     if query.state.secret() != auth.csrf_token.secret() {
         println!("Suspected Man in the Middle attack!");
@@ -112,17 +128,21 @@ async fn authorize(
         .unwrap();
 
     let access_token = token.access_token().secret();
-    app.emit("access_token", access_token).unwrap();
+    let _ = ctx
+        .rt
+        .emit_json("access_token", serde_json::Value::String(access_token.to_string()));
 
     "authorized".to_string()
 }
 
-async fn run_server(handle: tauri::AppHandle) -> Result<(), axum::Error> {
+async fn run_server(auth: AuthState, rt: SharedRuntime) -> Result<(), axum::Error> {
+    let addr = auth.socket_addr;
+    let ctx = OAuthCallbackCtx { auth, rt };
     let app = Router::new()
         .route("/callback", get(authorize))
-        .layer(Extension(handle.clone()));
+        .layer(Extension(ctx));
 
-    let _ = axum::Server::bind(&handle.state::<AppState>().auth.socket_addr.clone())
+    let _ = axum::Server::bind(&addr)
         .serve(app.into_make_service())
         .await;
 
