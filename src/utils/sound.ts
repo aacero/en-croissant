@@ -65,16 +65,7 @@ export function playSound(capture: boolean, check: boolean) {
         player.play().catch((e) => console.error("Audio playback error:", e));
     };
 
-    if (isLinux()) {
-        getSoundServerPort()
-            .then((port) => {
-                const url = `http://127.0.0.1:${port}/${collection}/${type}.mp3`;
-                playWithUrl(url);
-            })
-            .catch(() => {
-                // fails if Tauri APIs are unavailable (e.g., in tests)
-            });
-    } else {
+    const playViaResource = () => {
         const path = `sound/${collection}/${type}.mp3`;
 
         if (soundUrlCache.has(cacheKey)) {
@@ -91,5 +82,22 @@ export function playSound(capture: boolean, check: boolean) {
             .catch(() => {
                 // fails if Tauri APIs are unavailable (e.g., in tests)
             });
+    };
+
+    if (isLinux()) {
+        getSoundServerPort()
+            .then((port) => {
+                if (port === 0) {
+                    playViaResource();
+                    return;
+                }
+                const url = `http://127.0.0.1:${port}/${collection}/${type}.mp3`;
+                playWithUrl(url);
+            })
+            .catch(() => {
+                // fails if Tauri APIs are unavailable (e.g., in tests)
+            });
+    } else {
+        playViaResource();
     }
 }

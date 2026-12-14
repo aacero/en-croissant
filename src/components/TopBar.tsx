@@ -168,24 +168,26 @@ function TopBar({ menuActions }: { menuActions: MenuGroup[] }) {
           </Group>
         </Group>
       </Box>
-      <Box>
-        <Group gap={0} data-tauri-drag-region>
-          <Center h="2.25rem" w={45} onClick={() => appWindow.minimize()} className={classes.icon}>
-            <IconMinimize />
-          </Center>
-          <Center
-            h="2.25rem"
-            w={45}
-            onClick={() => appWindow.toggleMaximize()}
-            className={classes.icon}
-          >
-            {isMaximized ? <IconMaximize /> : <IconSquare />}
-          </Center>
-          <Center h="2.25rem" w={45} onClick={() => appWindow.close()} className={classes.close}>
-            <IconX />
-          </Center>
-        </Group>
-      </Box>
+      {import.meta.env.VITE_WEB_MODE !== "1" && (
+        <Box>
+          <Group gap={0} data-tauri-drag-region>
+            <Center h="2.25rem" w={45} onClick={() => appWindow.minimize()} className={classes.icon}>
+              <IconMinimize />
+            </Center>
+            <Center
+              h="2.25rem"
+              w={45}
+              onClick={() => appWindow.toggleMaximize()}
+              className={classes.icon}
+            >
+              {isMaximized ? <IconMaximize /> : <IconSquare />}
+            </Center>
+            <Center h="2.25rem" w={45} onClick={() => appWindow.close()} className={classes.close}>
+              <IconX />
+            </Center>
+          </Group>
+        </Box>
+      )}
     </Group>
   );
 }

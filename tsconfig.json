@@ -19,6 +19,6 @@
     },
     "plugins": [{ "name": "typescript-plugin-css-modules" }]
   },
-  "include": ["src/**/*"],
+  "include": ["src/**/*", "web-shim/**/*"],
   "exclude": ["node_modules", "src-tauri"]
 }

@@ -7,6 +7,8 @@
     "prepare:aix-extension": "node ./scripts/prepare-aix-extension.mjs",
     "start-vite": "vite",
     "build-vite": "tsc --noEmit && vite build",
+    "dev-web": "vite --mode web",
+    "build-web": "tsc --noEmit && vite build --mode web",
     "build": "tauri build --no-bundle",
     "dev": "tauri dev",
     "tauri": "tauri",
