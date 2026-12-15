@@ -33,6 +33,7 @@ export interface EboardPrefs {
   guideNextMove: boolean;
   orientation: PhysicalOrientation;
   soundEnabled: boolean;
+  disconnectSoundEnabled: boolean;
   evoWsUrl: string;
   analysisQuiz: AnalysisQuizMode;
 }
@@ -66,6 +67,7 @@ const DEFAULT_PREFS: EboardPrefs = {
   guideNextMove: false,
   orientation: "white",
   soundEnabled: true,
+  disconnectSoundEnabled: true,
   evoWsUrl: "",
   analysisQuiz: "off",
 };
@@ -96,6 +98,8 @@ function loadPrefs(): EboardPrefs {
       guideNextMove: parsed.guideNextMove ?? DEFAULT_PREFS.guideNextMove,
       orientation: parseOrientation(parsed.orientation, parsed.flipped),
       soundEnabled: parsed.soundEnabled ?? DEFAULT_PREFS.soundEnabled,
+      disconnectSoundEnabled:
+        parsed.disconnectSoundEnabled ?? DEFAULT_PREFS.disconnectSoundEnabled,
       evoWsUrl:
         typeof parsed.evoWsUrl === "string"
           ? parsed.evoWsUrl.trim()
@@ -694,7 +698,10 @@ export function useEboard({
                 activeAdapterRef.current = null;
               }
               if (droppedUnexpectedly) {
-                if (prefsRef.current.soundEnabled) {
+                if (
+                  prefsRef.current.soundEnabled &&
+                  prefsRef.current.disconnectSoundEnabled
+                ) {
                   playDisconnectCue();
                 }
                 notifications.show({

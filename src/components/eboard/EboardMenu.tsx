@@ -390,6 +390,15 @@ export function EboardMenu({ compact = false }: { compact?: boolean }) {
                 updatePrefs({ soundEnabled: e.currentTarget.checked })
               }
             />
+            <Switch
+              size="xs"
+              label="Disconnect alert sound"
+              checked={prefs.disconnectSoundEnabled}
+              disabled={!prefs.soundEnabled}
+              onChange={(e) =>
+                updatePrefs({ disconnectSoundEnabled: e.currentTarget.checked })
+              }
+            />
           </Stack>
 
           <Divider />
