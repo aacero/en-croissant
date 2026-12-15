@@ -11,7 +11,13 @@ import {
   moveHintSquares,
   reconcileBoardPlacement,
 } from "./reconciler";
-import { playAlertCue, playHintCue, playMoveCue, playSyncCue } from "./sound";
+import {
+  playAlertCue,
+  playDisconnectCue,
+  playHintCue,
+  playMoveCue,
+  playSyncCue,
+} from "./sound";
 import type {
   EboardAdapter,
   EboardLedTone,
@@ -689,7 +695,7 @@ export function useEboard({
               }
               if (droppedUnexpectedly) {
                 if (prefsRef.current.soundEnabled) {
-                  playAlertCue();
+                  playDisconnectCue();
                 }
                 notifications.show({
                   id: "eboard-disconnect",
