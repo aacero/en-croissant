@@ -1,10 +1,11 @@
-import { Input, type InputWrapperProps, Text } from "@mantine/core";
+import { CloseButton, Group, Input, type InputWrapperProps, Text } from "@mantine/core";
 
 function FileInput({
   label,
   description,
   filename,
   onClick,
+  onClear,
   withAsterisk,
   disabled,
   ...props
@@ -13,14 +14,31 @@ function FileInput({
   description?: string;
   filename: string | null;
   onClick: () => void;
+  onClear?: () => void;
   withAsterisk?: boolean;
   disabled?: boolean;
 } & Omit<InputWrapperProps, "children">) {
   return (
     <Input.Wrapper withAsterisk={withAsterisk} label={label} description={description} {...props}>
-      <Input component="button" type="button" onClick={onClick} disabled={disabled}>
-        <Text lineClamp={1}>{filename}</Text>
-      </Input>
+      <Group gap="xs" wrap="nowrap">
+        <Input
+          component="button"
+          type="button"
+          onClick={onClick}
+          disabled={disabled}
+          style={{ flex: 1, minWidth: 0 }}
+        >
+          <Text lineClamp={1}>{filename}</Text>
+        </Input>
+        {onClear && filename && !disabled && (
+          <CloseButton
+            size="sm"
+            aria-label="Clear selected file"
+            title="Clear selected file"
+            onClick={onClear}
+          />
+        )}
+      </Group>
     </Input.Wrapper>
   );
 }

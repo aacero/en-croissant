@@ -716,6 +716,7 @@ function BoardGame() {
                                 description={t("Import.PGN.ClickToSelect")}
                                 filename={openingBookPath}
                                 onClick={handleSelectOpeningBook}
+                                onClear={() => setOpeningBookPath(null)}
                               />
                               {openingBookPath?.includes(".bin") && (
                                 <NumberInput
