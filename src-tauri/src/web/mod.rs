@@ -6,22 +6,25 @@ pub mod path_guard;
 pub mod security;
 
 use axum::{
-    extract::{DefaultBodyLimit, State},
+    extract::{DefaultBodyLimit, Query, State},
+    http::StatusCode,
     middleware,
     response::{
         sse::{Event, KeepAlive, Sse},
-        IntoResponse,
+        Html, IntoResponse,
     },
     routing::{get, post},
     Json, Router,
 };
 use futures_util::stream::{self, Stream};
+use serde::Deserialize;
 use serde_json::json;
 use std::{convert::Infallible, path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::{broadcast, watch};
 
 use crate::{
-    runtime::{SseEvent, WebRuntime},
+    oauth::{finish_web_oauth, WebOAuthStore},
+    runtime::{SharedRuntime, SseEvent, WebRuntime},
     AppState,
 };
 
@@ -158,6 +161,98 @@ async fn sse_events_handler(
     )
 }
 
+#[derive(Clone)]
+struct OAuthState {
+    store: Arc<WebOAuthStore>,
+    runtime: SharedRuntime,
+}
+
+#[derive(Deserialize)]
+struct OAuthCallbackQuery {
+    code: Option<String>,
+    state: Option<String>,
+    error: Option<String>,
+    error_description: Option<String>,
+}
+
+fn escape_html(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn oauth_html_page(title: &str, body: &str, auto_close: bool) -> Html<String> {
+    let script = if auto_close {
+        "<script>setTimeout(() => { try { window.close(); } catch (_) {} }, 1200);</script>"
+    } else {
+        ""
+    };
+    Html(format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title>\
+         <style>body{{font-family:system-ui,-apple-system,sans-serif;background:#1a1b1e;color:#e9ecef;\
+         display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;}}\
+         .card{{max-width:440px;background:#25262b;border:1px solid #373a40;border-radius:10px;padding:24px;text-align:center;}}\
+         h1{{font-size:18px;margin:0 0 10px;}}p{{font-size:14px;opacity:.85;margin:0;line-height:1.5;}}</style></head>\
+         <body><div class=\"card\"><h1>{title}</h1><p>{body}</p></div>{script}</body></html>",
+        title = escape_html(title),
+        body = escape_html(body),
+    ))
+}
+
+async fn oauth_callback_handler(
+    State(oauth): State<OAuthState>,
+    Query(q): Query<OAuthCallbackQuery>,
+) -> impl IntoResponse {
+    if let Some(err) = q.error {
+        let desc = q
+            .error_description
+            .unwrap_or_else(|| "Authorization was cancelled or denied.".to_string());
+        return (
+            StatusCode::BAD_REQUEST,
+            oauth_html_page(
+                "Lichess Authorization Failed",
+                &format!("{err}: {desc}"),
+                false,
+            ),
+        );
+    }
+
+    let (Some(code), Some(state)) = (q.code, q.state) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            oauth_html_page(
+                "Invalid OAuth Callback",
+                "Missing code or state parameter. Please start Lichess login from En Croissant again.",
+                false,
+            ),
+        );
+    };
+
+    match finish_web_oauth(code, state, &oauth.store, oauth.runtime).await {
+        Ok(()) => (
+            StatusCode::OK,
+            oauth_html_page(
+                "Lichess Account Connected",
+                "Authorization succeeded! You can close this tab and return to En Croissant.",
+                true,
+            ),
+        ),
+        Err(msg) => (
+            StatusCode::BAD_REQUEST,
+            oauth_html_page("Lichess Authorization Failed", &msg, false),
+        ),
+    }
+}
+
 pub fn build_router(
     cfg: &WebServerConfig,
     app_state: Arc<AppState>,
@@ -188,10 +283,13 @@ pub fn build_router(
         auth_token: cfg.auth_token.clone(),
     }));
 
+    let oauth_store = Arc::new(WebOAuthStore::default());
+
     let dispatch_state = Arc::new(DispatchState {
         app_state,
-        runtime,
+        runtime: runtime.clone(),
         path_guard: path_guard.clone(),
+        oauth_store: oauth_store.clone(),
     });
 
     let asset_state = Arc::new(AssetState {
@@ -243,6 +341,13 @@ pub fn build_router(
 
     let http_router = Router::new().route("/api/http", post(http_proxy));
 
+    let oauth_router = Router::new()
+        .route("/api/oauth/callback", get(oauth_callback_handler))
+        .with_state(OAuthState {
+            store: oauth_store,
+            runtime,
+        });
+
     let asset_router = Router::new()
         .route("/api/asset", get(serve_asset))
         .fallback(get(serve_static))
@@ -254,6 +359,7 @@ pub fn build_router(
         .merge(events_router)
         .merge(meta_router)
         .merge(http_router)
+        .merge(oauth_router)
         .merge(asset_router)
         .layer(middleware::from_fn_with_state(
             guard.clone(),

@@ -1,6 +1,6 @@
 use axum::{
     extract::{Path as AxumPath, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -28,6 +28,7 @@ pub struct DispatchState {
     pub app_state: Arc<AppState>,
     pub runtime: SharedRuntime,
     pub path_guard: Arc<PathGuard>,
+    pub oauth_store: Arc<oauth::WebOAuthStore>,
 }
 
 fn ok_json<T: serde::Serialize>(val: T) -> Response {
@@ -82,6 +83,7 @@ fn path_to_string(p: PathBuf) -> String {
 pub async fn invoke_command(
     State(ctx): State<Arc<DispatchState>>,
     AxumPath(cmd): AxumPath<String>,
+    headers: HeaderMap,
     body: Option<Json<Value>>,
 ) -> Response {
     let args = body.map(|Json(v)| v).unwrap_or_else(|| json!({}));
@@ -993,7 +995,32 @@ pub async fn invoke_command(
                 Ok(a) => a,
                 Err(r) => return r,
             };
-            result_resp(oauth::authenticate_impl(a.username, state, rt.clone()).await)
+            let base_origin = headers
+                .get("origin")
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.trim().trim_end_matches('/').to_string())
+                .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+                .or_else(|| {
+                    let host = headers.get("host")?.to_str().ok()?.trim();
+                    let proto = headers
+                        .get("x-forwarded-proto")
+                        .and_then(|v| v.to_str().ok())
+                        .map(|s| s.trim())
+                        .filter(|s| *s == "http" || *s == "https")
+                        .unwrap_or("http");
+                    Some(format!("{proto}://{host}"))
+                });
+            let Some(origin) = base_origin else {
+                return err_resp(
+                    StatusCode::BAD_REQUEST,
+                    "Unable to determine callback origin from request headers",
+                );
+            };
+            let redirect_url = format!("{origin}/api/oauth/callback");
+            result_resp(
+                oauth::start_web_oauth(a.username, redirect_url, &ctx.oauth_store, rt.clone())
+                    .await,
+            )
         }
 
         "start_game" => {
