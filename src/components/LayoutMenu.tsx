@@ -5,6 +5,7 @@ import {
   Divider,
   Group,
   Popover,
+  SegmentedControl,
   Stack,
   Text,
   Tooltip,
@@ -24,7 +25,9 @@ import {
   boardLayoutPresetAtom,
   compactWindowsStateAtom,
   resolvedBoardLayoutAtom,
+  resolvedUiScaleAtom,
   tabbedWindowsStateAtom,
+  uiScalePrefAtom,
   windowsStateAtom,
 } from "@/state/atoms";
 import {
@@ -36,6 +39,12 @@ import {
   parseBoardLayoutPreset,
   type ResolvedBoardLayout,
 } from "@/utils/boardLayout";
+import {
+  parseUiScalePref,
+  UI_SCALE_LABELS,
+  UI_SCALE_OPTIONS,
+  type UiScalePref,
+} from "@/utils/uiScale";
 
 function LayoutIcon({ layout, size = 15 }: { layout: ResolvedBoardLayout; size?: number }) {
   if (layout === "tabbed") return <IconLayoutColumns size={size} />;
@@ -83,6 +92,9 @@ export function LayoutMenu({ compact = false }: { compact?: boolean }) {
   const [rawPreset, setPreset] = useAtom(boardLayoutPresetAtom);
   const preset = parseBoardLayoutPreset(rawPreset);
   const resolvedLayout = useAtomValue(resolvedBoardLayoutAtom);
+  const [rawUiScalePref, setUiScalePref] = useAtom(uiScalePrefAtom);
+  const uiScalePref = parseUiScalePref(rawUiScalePref);
+  const resolvedUiScale = useAtomValue(resolvedUiScaleAtom);
   const setWindowsState = useSetAtom(windowsStateAtom);
   const setTabbedWindowsState = useSetAtom(tabbedWindowsStateAtom);
   const setCompactWindowsState = useSetAtom(compactWindowsStateAtom);
@@ -111,7 +123,7 @@ export function LayoutMenu({ compact = false }: { compact?: boolean }) {
     <Popover
       opened={opened}
       onChange={setOpened}
-      width={310}
+      width={330}
       position={compact ? "right-end" : "bottom-end"}
       shadow="lg"
       withArrow
@@ -201,6 +213,31 @@ export function LayoutMenu({ compact = false }: { compact?: boolean }) {
                 </UnstyledButton>
               );
             })}
+          </Stack>
+
+          <Divider />
+
+          <Stack gap={6}>
+            <Group justify="space-between" align="center">
+              <Text fw={600} size="xs">
+                UI Size &amp; Touch Targets
+              </Text>
+              <Text size="xs" c="dimmed">
+                {uiScalePref === "auto"
+                  ? `Auto (${UI_SCALE_LABELS[resolvedUiScale]})`
+                  : UI_SCALE_LABELS[resolvedUiScale]}
+              </Text>
+            </Group>
+            <SegmentedControl
+              size="xs"
+              fullWidth
+              value={uiScalePref}
+              onChange={(val) => setUiScalePref(val as UiScalePref)}
+              data={UI_SCALE_OPTIONS.map((opt) => ({
+                value: opt.value,
+                label: opt.label,
+              }))}
+            />
           </Stack>
 
           <Divider />

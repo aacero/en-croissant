@@ -17,7 +17,7 @@ import { attachConsole, error, info, warn } from "@tauri-apps/plugin-log";
 import { getDefaultStore, useAtom, useAtomValue, useSetAtom } from "jotai";
 import { ContextMenuProvider } from "mantine-contextmenu";
 import posthog from "posthog-js";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getCurrent, onOpenUrl } from "@tauri-apps/plugin-deep-link";
 
 import { DndProvider } from "react-dnd";
@@ -29,6 +29,7 @@ import {
   is3dAtom,
   pieceSetAtom,
   primaryColorAtom,
+  resolvedUiScaleAtom,
   spellCheckAtom,
   storedDatabasesDirAtom,
   storedDocumentDirAtom,
@@ -36,6 +37,7 @@ import {
   storedPuzzlesDirAtom,
   tabsAtom,
   telemetryEnabledAtom,
+  uiScalePrefAtom,
 } from "./state/atoms";
 
 import "@/styles/chessgroundBaseOverride.css";
@@ -55,6 +57,12 @@ import "@/styles/global.css";
 import { EboardProvider } from "./eboard/EboardContext";
 import { commands } from "./bindings";
 import { handleDeepLink, openCommandLineFile } from "./utils/launch";
+import {
+  isCoarsePointer,
+  parseUiScalePref,
+  resolveUiScale,
+  uiScaleFontMultiplier,
+} from "./utils/uiScale";
 
 const colorSchemeManager = localStorageColorSchemeManager({
   key: "mantine-color-scheme",
@@ -228,6 +236,10 @@ export default function App() {
   const primaryColor = useAtomValue(primaryColorAtom);
   const pieceSet = useAtomValue(pieceSetAtom);
   const fontSize = useAtomValue(fontSizeAtom);
+  const rawUiScalePref = useAtomValue(uiScalePrefAtom);
+  const uiScalePref = parseUiScalePref(rawUiScalePref);
+  const setResolvedUiScale = useSetAtom(resolvedUiScaleAtom);
+  const [coarsePointer, setCoarsePointer] = useState<boolean>(() => isCoarsePointer());
   const spellCheck = useAtomValue(spellCheckAtom);
   const is3d = useAtomValue(is3dAtom);
   const setDatabaseConversionState = useSetAtom(databaseConversionStateAtom);
@@ -235,8 +247,22 @@ export default function App() {
   useAppStartup();
 
   useEffect(() => {
-    document.documentElement.style.fontSize = `${fontSize}%`;
-  }, [fontSize]);
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(pointer: coarse)");
+    const update = () => setCoarsePointer(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
+
+  const resolvedUiScale = resolveUiScale(uiScalePref, coarsePointer);
+
+  useEffect(() => {
+    setResolvedUiScale(resolvedUiScale);
+    document.documentElement.setAttribute("data-ui-scale", resolvedUiScale);
+    const effectiveFontPct = Math.round(fontSize * uiScaleFontMultiplier(resolvedUiScale));
+    document.documentElement.style.fontSize = `${effectiveFontPct}%`;
+  }, [fontSize, resolvedUiScale, setResolvedUiScale]);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;

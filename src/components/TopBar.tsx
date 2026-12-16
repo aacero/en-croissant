@@ -109,9 +109,9 @@ function TopBar({ menuActions }: { menuActions: MenuGroup[] }) {
   }, []);
 
   return (
-    <Group>
-      <Box style={{ flexGrow: 1 }}>
-        <Group data-tauri-drag-region gap="xs" px="sm">
+    <Group data-topbar="true" wrap="nowrap" gap="xs">
+      <Box style={{ flexGrow: 1, minWidth: 0 }}>
+        <Group data-tauri-drag-region gap="xs" px="sm" wrap="nowrap">
           <Box h="1.25rem" w="1.25rem">
             <Image src="/logo.png" fit="fill" />
           </Box>

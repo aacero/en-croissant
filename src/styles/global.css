@@ -56,3 +56,65 @@ body {
 .mantine-ScrollArea-viewport {
   overscroll-behavior: none;
 }
+
+/* Touch-friendly UI scaling for tablets, phones, and coarse pointers */
+:root[data-ui-scale="tablet"] .mantine-Tabs-tab {
+  min-height: 44px;
+  padding-inline: 14px;
+}
+
+:root[data-ui-scale="large"] .mantine-Tabs-tab {
+  min-height: 48px;
+  padding-inline: 16px;
+}
+
+:root[data-ui-scale="tablet"] .mantine-ActionIcon-root:not([data-topbar] *),
+:root[data-ui-scale="large"] .mantine-ActionIcon-root:not([data-topbar] *) {
+  min-width: 40px;
+  min-height: 40px;
+}
+
+:root[data-ui-scale="large"] .mantine-ActionIcon-root:not([data-topbar] *) {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+:root[data-ui-scale="tablet"] .mantine-Button-root:not([data-topbar] *) {
+  min-height: 40px;
+}
+
+:root[data-ui-scale="large"] .mantine-Button-root:not([data-topbar] *) {
+  min-height: 44px;
+}
+
+:root[data-ui-scale="tablet"] .mantine-Input-input {
+  min-height: 40px;
+}
+
+:root[data-ui-scale="large"] .mantine-Input-input {
+  min-height: 44px;
+}
+
+:root[data-ui-scale="tablet"] .mantine-Table-tr {
+  min-height: 44px;
+}
+
+:root[data-ui-scale="large"] .mantine-Table-tr {
+  min-height: 48px;
+}
+
+/* Keep TopBar single-line and comfortably tappable even on narrow phones */
+[data-topbar="true"] {
+  height: 100%;
+  overflow: hidden;
+}
+
+[data-topbar="true"] .mantine-Button-root {
+  flex-shrink: 0;
+}
+
+@media (max-width: 480px) {
+  [data-topbar="true"] .mantine-Button-root {
+    padding-inline: 6px;
+  }
+}

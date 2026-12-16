@@ -13,3 +13,17 @@
 .mosaic-split:hover .mosaic-split-line {
   box-shadow: 0 0 0 1px var(--mantine-primary-color-filled) !important;
 }
+
+:root[data-ui-scale="tablet"] .mosaic-split.-row,
+:root[data-ui-scale="large"] .mosaic-split.-row {
+  width: 14px;
+  margin-left: -7px;
+  touch-action: none;
+}
+
+:root[data-ui-scale="tablet"] .mosaic-split.-column,
+:root[data-ui-scale="large"] .mosaic-split.-column {
+  height: 14px;
+  margin-top: -7px;
+  touch-action: none;
+}

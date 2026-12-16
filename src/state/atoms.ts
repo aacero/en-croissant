@@ -34,6 +34,7 @@ import {
     type WindowsState,
 } from "@/utils/boardLayout";
 import { positionFromFen, swapMove } from "@/utils/chessops";
+import type { ResolvedUiScale, UiScalePref } from "@/utils/uiScale";
 import type { SuccessDatabaseInfo } from "@/utils/db";
 import { type Engine, type EngineSettings, engineSchema } from "@/utils/engines";
 import {
@@ -267,6 +268,10 @@ export const resolvedBoardLayoutAtom = atom<ResolvedBoardLayout>("split");
 export const isCompactLayoutAtom = atom<boolean>((get) =>
     usesTabbedPanels(get(resolvedBoardLayoutAtom)),
 );
+export const uiScalePrefAtom = atomWithStorage<UiScalePref>("ui-scale-pref", "auto", undefined, {
+    getOnInit: true,
+});
+export const resolvedUiScaleAtom = atom<ResolvedUiScale>("normal");
 export const windowsStateAtom = atomWithStorage<WindowsState>("windowsState", {
     currentNode: DEFAULT_SPLIT_NODE,
 });
