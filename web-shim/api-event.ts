@@ -26,8 +26,32 @@ export const TauriEvent = {
 
 let eventSeq = 0;
 let source: EventSource | null = null;
+let pageLifecycleBound = false;
 const listeners = new Map<string, Set<EventCallback<unknown>>>();
 const boundEvents = new Set<string>();
+
+function closeEventSource() {
+  if (source) {
+    source.close();
+    source = null;
+    boundEvents.clear();
+  }
+}
+
+function bindPageLifecycle() {
+  if (pageLifecycleBound || typeof window === "undefined") return;
+  pageLifecycleBound = true;
+  // Close SSE cleanly on tab close / navigation so the server detects the
+  // disconnect immediately and reaps orphaned UCI engines after its grace period.
+  window.addEventListener("pagehide", () => {
+    closeEventSource();
+  });
+  window.addEventListener("pageshow", (ev) => {
+    if (ev.persisted && listeners.size > 0) {
+      ensureEventSource();
+    }
+  });
+}
 
 function dispatch(eventName: string, payload: unknown) {
   const callbacks = listeners.get(eventName);
@@ -66,6 +90,7 @@ function ensureEventSource(): EventSource | null {
     return null;
   }
   if (!source) {
+    bindPageLifecycle();
     source = new EventSource(appendTokenToUrl("/api/events"));
     source.addEventListener("web-open-url", (raw) => {
       try {

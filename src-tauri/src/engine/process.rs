@@ -147,7 +147,15 @@ impl BaseEngine {
     }
 
     pub async fn quit(&mut self) -> Result<(), Error> {
-        self.send("quit").await
+        let _ = self.send("quit").await;
+        match tokio::time::timeout(std::time::Duration::from_secs(1), self.child.wait()).await {
+            Ok(_) => Ok(()),
+            Err(_) => {
+                let _ = self.child.kill().await;
+                let _ = self.child.wait().await;
+                Ok(())
+            }
+        }
     }
 
     pub async fn wait_for_bestmove(&mut self) -> Result<String, Error> {

@@ -92,12 +92,18 @@ pub struct AppState {
     pub(crate) read_only: bool,
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct StopEnginesSummary {
     pub engines_stopped: usize,
     pub analysis_jobs_cancelled: usize,
     pub games_aborted: usize,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ReapEnginesSummary {
+    pub timed_out_searches: usize,
+    pub idle_evicted: usize,
 }
 
 impl AppState {
@@ -156,6 +162,67 @@ impl AppState {
             analysis_jobs_cancelled,
             games_aborted,
         }
+    }
+
+    pub async fn reap_engine_sessions(
+        &self,
+        idle_timeout: std::time::Duration,
+        max_search_duration: std::time::Duration,
+        rt: Option<&dyn runtime::RuntimeCtx>,
+    ) -> ReapEnginesSummary {
+        let keys: Vec<_> = self
+            .engine_processes
+            .iter()
+            .map(|x| x.key().clone())
+            .collect();
+        let mut summary = ReapEnginesSummary::default();
+
+        for key in keys {
+            let Some(proc_arc) = self.engine_processes.get(&key).map(|e| e.value().clone()) else {
+                continue;
+            };
+
+            let mut evict_idle = false;
+            {
+                let mut proc = proc_arc.lock().await;
+                if proc.is_running() {
+                    if !max_search_duration.is_zero()
+                        && proc.is_infinite_search()
+                        && proc
+                            .search_elapsed()
+                            .is_some_and(|elapsed| elapsed >= max_search_duration)
+                    {
+                        let _ = proc.stop().await;
+                        summary.timed_out_searches += 1;
+                        if let Some(rt) = rt {
+                            let payload = chess::EngineTimeoutPayload {
+                                tab: key.0.clone(),
+                                engine: key.1.clone(),
+                                reason: "max_search_duration".to_string(),
+                            };
+                            let _ = runtime::emit_event(rt, "engine-timeout", &payload);
+                        }
+                    }
+                } else if !idle_timeout.is_zero() && proc.idle_elapsed() >= idle_timeout {
+                    evict_idle = true;
+                }
+            }
+
+            if evict_idle {
+                if let Some((_, removed_arc)) = self.engine_processes.remove(&key) {
+                    let mut proc = removed_arc.lock().await;
+                    // Re-check under lock in case a search started between check and remove.
+                    if proc.is_running() {
+                        self.engine_processes.insert(key, removed_arc.clone());
+                    } else {
+                        let _ = proc.kill().await;
+                        summary.idle_evicted += 1;
+                    }
+                }
+            }
+        }
+
+        summary
     }
 }
 

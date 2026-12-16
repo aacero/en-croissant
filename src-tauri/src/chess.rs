@@ -51,6 +51,8 @@ pub struct EngineProcess {
     running: bool,
     real_multipv: u16,
     start: Instant,
+    last_activity: Instant,
+    search_started_at: Option<Instant>,
 }
 
 impl EngineProcess {
@@ -58,6 +60,7 @@ impl EngineProcess {
         let mut base = BaseEngine::spawn(path).await?;
         base.init_uci().await?;
         let reader = base.take_reader().ok_or(Error::EngineDisconnected)?;
+        let now = Instant::now();
 
         Ok((
             Self {
@@ -70,7 +73,9 @@ impl EngineProcess {
                 real_multipv: 0,
                 go_mode: GoMode::Infinite,
                 running: false,
-                start: Instant::now(),
+                start: now,
+                last_activity: now,
+                search_started_at: None,
             },
             reader,
         ))
@@ -121,6 +126,7 @@ impl EngineProcess {
         self.best_moves.clear();
         self.last_best_moves.clear();
         self.last_progress = 0.0;
+        self.last_activity = Instant::now();
         Ok(())
     }
 
@@ -128,32 +134,68 @@ impl EngineProcess {
         self.base.set_position(fen, moves).await?;
         self.options.fen = fen.to_string();
         self.options.moves = moves.to_owned();
+        self.last_activity = Instant::now();
         Ok(())
     }
 
     async fn go(&mut self, mode: &GoMode) -> Result<(), Error> {
         self.go_mode = mode.clone();
         self.base.go(mode).await?;
+        let now = Instant::now();
         self.running = true;
-        self.start = Instant::now();
+        self.start = now;
+        self.last_activity = now;
+        self.search_started_at = Some(now);
         Ok(())
     }
 
-    async fn stop(&mut self) -> Result<(), Error> {
+    pub(crate) async fn stop(&mut self) -> Result<(), Error> {
         self.base.stop().await?;
         self.running = false;
+        self.search_started_at = None;
+        self.last_activity = Instant::now();
         Ok(())
     }
 
     pub(crate) async fn kill(&mut self) -> Result<(), Error> {
         self.base.quit().await?;
         self.running = false;
+        self.search_started_at = None;
+        self.last_activity = Instant::now();
         Ok(())
+    }
+
+    pub(crate) fn is_running(&self) -> bool {
+        self.running
+    }
+
+    pub(crate) fn is_infinite_search(&self) -> bool {
+        matches!(self.go_mode, GoMode::Infinite)
+    }
+
+    pub(crate) fn search_elapsed(&self) -> Option<std::time::Duration> {
+        if self.running {
+            self.search_started_at.map(|t| t.elapsed())
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn idle_elapsed(&self) -> std::time::Duration {
+        self.last_activity.elapsed()
     }
 
     pub fn kill_sync(&mut self) {
         self.base.kill_sync();
     }
+}
+
+#[derive(Serialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineTimeoutPayload {
+    pub engine: String,
+    pub tab: String,
+    pub reason: String,
 }
 
 #[derive(Clone, Serialize, Debug, Derivative, Type)]
@@ -486,6 +528,8 @@ pub async fn get_best_moves_impl(
                 emit_event(rt.as_ref(), "best-moves-payload", &payload)?;
                 proc.last_progress = 100.0;
                 proc.running = false;
+                proc.search_started_at = None;
+                proc.last_activity = Instant::now();
             }
             _ => {}
         }

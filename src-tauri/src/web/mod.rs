@@ -19,7 +19,15 @@ use axum::{
 use futures_util::stream::{self, Stream};
 use serde::Deserialize;
 use serde_json::json;
-use std::{convert::Infallible, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    convert::Infallible,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex as StdMutex,
+    },
+    time::{Duration, Instant},
+};
 use tokio::sync::{broadcast, watch};
 
 use crate::{
@@ -113,10 +121,86 @@ async fn meta_handler(State(meta): State<Arc<MetaState>>) -> impl IntoResponse {
     }))
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct EngineLifecycleConfig {
+    /// Grace period after the last SSE client disconnects before reaping orphaned engines.
+    pub orphan_grace: Duration,
+    /// Evict idle (non-searching) UCI engine processes after this duration.
+    pub idle_process_timeout: Duration,
+    /// Pause continuous infinite searches after this duration to avoid runaway CPU use.
+    pub max_search_duration: Duration,
+    /// Interval between background reaper checks.
+    pub reaper_interval: Duration,
+}
+
+impl Default for EngineLifecycleConfig {
+    fn default() -> Self {
+        Self {
+            orphan_grace: Duration::from_secs(5),
+            idle_process_timeout: Duration::from_secs(300),
+            max_search_duration: Duration::from_secs(600),
+            reaper_interval: Duration::from_secs(2),
+        }
+    }
+}
+
+/// Tracks active `/api/events` SSE clients so the background reaper can detect
+/// when all browser tabs have closed or disconnected and clean up orphaned engines.
+#[derive(Default)]
+pub struct SseConnectionTracker {
+    active_clients: AtomicUsize,
+    last_zero_at: StdMutex<Option<Instant>>,
+}
+
+impl SseConnectionTracker {
+    pub fn connect(self: &Arc<Self>) -> SseClientGuard {
+        self.active_clients.fetch_add(1, Ordering::AcqRel);
+        if let Ok(mut guard) = self.last_zero_at.lock() {
+            *guard = None;
+        }
+        SseClientGuard {
+            tracker: Arc::clone(self),
+        }
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.active_clients.load(Ordering::Acquire)
+    }
+
+    pub fn orphan_elapsed(&self) -> Option<Duration> {
+        if self.active_count() > 0 {
+            return None;
+        }
+        self.last_zero_at
+            .lock()
+            .ok()
+            .and_then(|g| g.map(|since| since.elapsed()))
+    }
+}
+
+pub struct SseClientGuard {
+    tracker: Arc<SseConnectionTracker>,
+}
+
+impl Drop for SseClientGuard {
+    fn drop(&mut self) {
+        let prev = self.tracker.active_clients.fetch_sub(1, Ordering::AcqRel);
+        if prev == 1 {
+            if let Ok(mut guard) = self.tracker.last_zero_at.lock() {
+                // Re-check in case another client connected concurrently.
+                if self.tracker.active_clients.load(Ordering::Acquire) == 0 {
+                    *guard = Some(Instant::now());
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 struct SseState {
     tx: broadcast::Sender<SseEvent>,
     shutdown_rx: watch::Receiver<bool>,
+    tracker: Arc<SseConnectionTracker>,
 }
 
 async fn sse_events_handler(
@@ -124,41 +208,108 @@ async fn sse_events_handler(
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let rx = sse.tx.subscribe();
     let shutdown_rx = sse.shutdown_rx.clone();
-    let stream = stream::unfold((rx, shutdown_rx), |(mut rx, mut shutdown_rx)| async move {
-        if *shutdown_rx.borrow() {
-            return None;
-        }
-        loop {
-            tokio::select! {
-                biased;
-                _ = shutdown_rx.changed() => {
-                    if *shutdown_rx.borrow() {
-                        return None;
+    let client_guard = sse.tracker.connect();
+    let stream = stream::unfold(
+        (rx, shutdown_rx, client_guard),
+        |(mut rx, mut shutdown_rx, client_guard)| async move {
+            if *shutdown_rx.borrow() {
+                return None;
+            }
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = shutdown_rx.changed() => {
+                        if *shutdown_rx.borrow() {
+                            return None;
+                        }
                     }
-                }
-                res = rx.recv() => {
-                    match res {
-                        Ok(ev) => {
-                            let data = serde_json::to_string(&ev.payload).unwrap_or_else(|_| "null".into());
-                            let sse = Event::default().event(ev.event).data(data);
-                            return Some((Ok(sse), (rx, shutdown_rx)));
+                    res = rx.recv() => {
+                        match res {
+                            Ok(ev) => {
+                                let data = serde_json::to_string(&ev.payload).unwrap_or_else(|_| "null".into());
+                                let sse = Event::default().event(ev.event).data(data);
+                                return Some((Ok(sse), (rx, shutdown_rx, client_guard)));
+                            }
+                            Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                                log::warn!("SSE client lagged by {skipped} events");
+                                continue;
+                            }
+                            Err(broadcast::error::RecvError::Closed) => return None,
                         }
-                        Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                            log::warn!("SSE client lagged by {skipped} events");
-                            continue;
-                        }
-                        Err(broadcast::error::RecvError::Closed) => return None,
                     }
                 }
             }
-        }
-    });
+        },
+    );
 
     Sse::new(stream).keep_alive(
         KeepAlive::new()
             .interval(Duration::from_secs(15))
             .text("ping"),
     )
+}
+
+fn spawn_engine_reaper(
+    app_state: Arc<AppState>,
+    runtime: SharedRuntime,
+    tracker: Arc<SseConnectionTracker>,
+    cfg: EngineLifecycleConfig,
+    mut shutdown_rx: watch::Receiver<bool>,
+) {
+    if cfg.reaper_interval.is_zero() {
+        return;
+    }
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(cfg.reaper_interval);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Consume immediate initial tick
+        interval.tick().await;
+        loop {
+            tokio::select! {
+                biased;
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+                _ = interval.tick() => {
+                    if !cfg.orphan_grace.is_zero()
+                        && tracker
+                            .orphan_elapsed()
+                            .is_some_and(|elapsed| elapsed >= cfg.orphan_grace)
+                    {
+                        let summary = app_state.stop_all_engines().await;
+                        if summary.engines_stopped > 0
+                            || summary.analysis_jobs_cancelled > 0
+                            || summary.games_aborted > 0
+                        {
+                            log::info!(
+                                "Reaped orphaned web sessions after SSE disconnect: {} engines, {} analysis jobs, {} games",
+                                summary.engines_stopped,
+                                summary.analysis_jobs_cancelled,
+                                summary.games_aborted
+                            );
+                        }
+                    }
+
+                    let reap = app_state
+                        .reap_engine_sessions(
+                            cfg.idle_process_timeout,
+                            cfg.max_search_duration,
+                            Some(runtime.as_ref()),
+                        )
+                        .await;
+                    if reap.timed_out_searches > 0 || reap.idle_evicted > 0 {
+                        log::info!(
+                            "Engine lifecycle reaper: {} timed-out searches paused, {} idle engines evicted",
+                            reap.timed_out_searches,
+                            reap.idle_evicted
+                        );
+                    }
+                }
+            }
+        }
+    });
 }
 
 #[derive(Clone)]
@@ -258,6 +409,15 @@ pub fn build_router(
     app_state: Arc<AppState>,
     shutdown_rx: watch::Receiver<bool>,
 ) -> std::io::Result<(Router, Arc<SecurityGuard>)> {
+    build_router_with_lifecycle(cfg, app_state, shutdown_rx, EngineLifecycleConfig::default())
+}
+
+pub fn build_router_with_lifecycle(
+    cfg: &WebServerConfig,
+    app_state: Arc<AppState>,
+    shutdown_rx: watch::Receiver<bool>,
+    lifecycle_cfg: EngineLifecycleConfig,
+) -> std::io::Result<(Router, Arc<SecurityGuard>)> {
     let path_guard = Arc::new(PathGuard::new(
         cfg.data_dir.clone(),
         cfg.docs_dir.clone(),
@@ -275,6 +435,14 @@ pub fn build_router(
 
     let (tx, _rx) = broadcast::channel::<SseEvent>(1024);
     let runtime = WebRuntime::shared(tx.clone(), cfg.resource_dir.clone());
+    let sse_tracker = Arc::new(SseConnectionTracker::default());
+    spawn_engine_reaper(
+        app_state.clone(),
+        runtime.clone(),
+        sse_tracker.clone(),
+        lifecycle_cfg,
+        shutdown_rx.clone(),
+    );
 
     let guard = Arc::new(SecurityGuard::new(SecurityConfig {
         host: cfg.host.clone(),
@@ -332,7 +500,11 @@ pub fn build_router(
 
     let events_router = Router::new()
         .route("/api/events", get(sse_events_handler))
-        .with_state(SseState { tx, shutdown_rx });
+        .with_state(SseState {
+            tx,
+            shutdown_rx,
+            tracker: sse_tracker,
+        });
 
     let meta_router = Router::new()
         .route("/api/health", get(health_handler))
@@ -367,4 +539,80 @@ pub fn build_router(
         ));
 
     Ok((app, guard))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sse_tracker_sets_orphan_timestamp_only_when_last_client_disconnects() {
+        let tracker = Arc::new(SseConnectionTracker::default());
+        assert_eq!(tracker.active_count(), 0);
+        assert!(tracker.orphan_elapsed().is_none());
+
+        let c1 = tracker.connect();
+        assert_eq!(tracker.active_count(), 1);
+        assert!(tracker.orphan_elapsed().is_none());
+
+        let c2 = tracker.connect();
+        assert_eq!(tracker.active_count(), 2);
+        drop(c1);
+        assert_eq!(tracker.active_count(), 1);
+        assert!(tracker.orphan_elapsed().is_none());
+
+        drop(c2);
+        assert_eq!(tracker.active_count(), 0);
+        assert!(tracker.orphan_elapsed().is_some());
+
+        // Reconnect clears orphan elapsed timer
+        let c3 = tracker.connect();
+        assert_eq!(tracker.active_count(), 1);
+        assert!(tracker.orphan_elapsed().is_none());
+        drop(c3);
+        assert!(tracker.orphan_elapsed().is_some());
+    }
+
+    #[tokio::test]
+    async fn reaper_cancels_analysis_flags_after_orphan_grace() {
+        let app_state = Arc::new(AppState::new_with_read_only(false));
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        app_state
+            .analysis_cancel_flags
+            .insert("tab-1".to_string(), flag.clone());
+
+        let (tx, _rx) = broadcast::channel::<SseEvent>(16);
+        let runtime = WebRuntime::shared(tx, PathBuf::from("."));
+        let tracker = Arc::new(SseConnectionTracker::default());
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+        spawn_engine_reaper(
+            app_state.clone(),
+            runtime,
+            tracker.clone(),
+            EngineLifecycleConfig {
+                orphan_grace: Duration::from_millis(40),
+                idle_process_timeout: Duration::from_secs(60),
+                max_search_duration: Duration::from_secs(60),
+                reaper_interval: Duration::from_millis(15),
+            },
+            shutdown_rx,
+        );
+
+        let guard = tracker.connect();
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert!(
+            !flag.load(Ordering::SeqCst),
+            "connected client must not be reaped"
+        );
+
+        drop(guard);
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert!(
+            flag.load(Ordering::SeqCst),
+            "orphaned analysis job must be cancelled after grace period"
+        );
+
+        let _ = shutdown_tx.send(true);
+    }
 }

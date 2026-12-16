@@ -9,7 +9,7 @@ import {
   TextInput,
   v8CssVariablesResolver,
 } from "@mantine/core";
-import { Notifications } from "@mantine/notifications";
+import { Notifications, notifications } from "@mantine/notifications";
 import { createRouter, RouterProvider } from "@tanstack/react-router";
 import { getMatches } from "@tauri-apps/plugin-cli";
 import { listen } from "@tauri-apps/api/event";
@@ -25,6 +25,7 @@ import { HTML5Backend } from "react-dnd-html5-backend";
 import {
   activeTabAtom,
   databaseConversionStateAtom,
+  disableAllEnginesAtom,
   fontSizeAtom,
   is3dAtom,
   pieceSetAtom,
@@ -243,6 +244,7 @@ export default function App() {
   const spellCheck = useAtomValue(spellCheckAtom);
   const is3d = useAtomValue(is3dAtom);
   const setDatabaseConversionState = useSetAtom(databaseConversionStateAtom);
+  const disableAllEngines = useSetAtom(disableAllEnginesAtom);
 
   useAppStartup();
 
@@ -284,6 +286,26 @@ export default function App() {
       unlisten?.();
     };
   }, [setDatabaseConversionState]);
+
+  useEffect(() => {
+    if (import.meta.env.VITE_WEB_MODE !== "1") return;
+    let unlisten: (() => void) | undefined;
+
+    void listen<{ engine: string; tab: string; reason: string }>("engine-timeout", () => {
+      disableAllEngines();
+      notifications.show({
+        title: "Engine paused",
+        message: "Analysis paused after time limit (toggle engine on to resume).",
+        color: "yellow",
+      });
+    }).then((fn) => {
+      unlisten = fn;
+    });
+
+    return () => {
+      unlisten?.();
+    };
+  }, [disableAllEngines]);
 
   const theme = createTheme({
     defaultRadius: "sm",
