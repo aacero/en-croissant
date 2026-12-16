@@ -97,7 +97,7 @@ function GameNotation({
   useHotkeys(keyMap.COPY_PGN.keys, () => copyPgn());
 
   return (
-    <Paper withBorder flex={1} style={{ position: "relative", overflow: "hidden" }}>
+    <Paper withBorder flex={1} style={{ position: "relative", overflow: "hidden", minHeight: 0 }}>
       <Group h="100%" wrap="nowrap" align="stretch" gap={0}>
         {controls && (
           <>

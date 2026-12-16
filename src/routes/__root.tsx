@@ -24,6 +24,7 @@ import { SideBar } from "@/components/Sidebar";
 import TopBar from "@/components/TopBar";
 import {
   activeTabAtom,
+  boardLayoutPresetAtom,
   disableAllEnginesAtom,
   nativeBarAtom,
   showSidebarAtom,
@@ -168,6 +169,8 @@ function RootLayout() {
   const toggleTabBar = useCallback(() => {
     setShowTabBar((prev) => !prev);
   }, [setShowTabBar]);
+
+  const setBoardLayoutPreset = useSetAtom(boardLayoutPresetAtom);
 
   const disableAllEngines = useSetAtom(disableAllEnginesAtom);
   const stopAllEnginesWeb = useCallback(async () => {
@@ -356,6 +359,28 @@ function RootLayout() {
             shortcut: keyMap.TOGGLE_TAB_BAR.keys,
             action: toggleTabBar,
           },
+          { label: "divider" },
+          {
+            label: "Layout: Auto",
+            id: "layout_auto",
+            action: () => setBoardLayoutPreset("auto"),
+          },
+          {
+            label: "Layout: Board + Tabs (iPad / Laptop)",
+            id: "layout_tabbed",
+            action: () => setBoardLayoutPreset("tabbed"),
+          },
+          {
+            label: "Layout: Split (3-Pane)",
+            id: "layout_split",
+            action: () => setBoardLayoutPreset("split"),
+          },
+          {
+            label: "Layout: Stacked (Mobile)",
+            id: "layout_stacked",
+            action: () => setBoardLayoutPreset("stacked"),
+          },
+          { label: "divider" },
           {
             label: t("Menu.View.Reload"),
             id: "reload",
@@ -418,6 +443,7 @@ function RootLayout() {
       createNewTab,
       keyMap,
       openNewFile,
+      setBoardLayoutPreset,
       stopAllEnginesWeb,
       toggleFullscreen,
       toggleSidebar,
@@ -481,7 +507,7 @@ function RootLayout() {
       }
       styles={{
         main: {
-          height: "100vh",
+          height: "100dvh",
           userSelect: "none",
         },
       }}

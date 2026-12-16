@@ -11,11 +11,13 @@ import {
   ScrollArea,
   SegmentedControl,
   Stack,
+  Tabs,
   Text,
 } from "@mantine/core";
 import { useToggle } from "@mantine/hooks";
 import {
   IconArrowsExchange,
+  IconChess,
   IconFileText,
   IconPlus,
   IconX,
@@ -53,6 +55,7 @@ import {
   gamePlayer1SettingsAtom,
   gamePlayer2SettingsAtom,
   gameSameTimeControlAtom,
+  isCompactLayoutAtom,
   tabsAtom,
 } from "@/state/atoms";
 import { positionFromFen } from "@/utils/chessops";
@@ -595,6 +598,234 @@ function BoardGame() {
     }
   }
 
+  const isTabbedPanels = useAtomValue(isCompactLayoutAtom);
+  const [panelTab, setPanelTab] = useState<"game" | "moves">("game");
+  const prevGameStateRef = useRef(gameState);
+
+  useEffect(() => {
+    const prev = prevGameStateRef.current;
+    prevGameStateRef.current = gameState;
+    if (!isTabbedPanels) return;
+    if (prev === "settingUp" && gameState === "playing") {
+      setPanelTab("moves");
+    } else if (gameState === "settingUp" && prev !== "settingUp") {
+      setPanelTab("game");
+    }
+  }, [gameState, isTabbedPanels]);
+
+  useEffect(() => {
+    if (isTabbedPanels && logsOpened) {
+      setPanelTab("game");
+    }
+  }, [isTabbedPanels, logsOpened]);
+
+  useEffect(() => {
+    if (isTabbedPanels && gameState === "settingUp" && editingMode) {
+      setPanelTab("moves");
+    }
+  }, [isTabbedPanels, gameState, editingMode]);
+
+  const gamePanelContent = logsOpened ? (
+    <EngineLogsView
+      logs={engineLogs}
+      onRefresh={fetchEngineLogs}
+      additionalControls={
+        <>
+          {players.white.type === "engine" && players.black.type === "engine" ? (
+            <SegmentedControl
+              value={logsColor}
+              onChange={(value) => setLogsColor(value as "white" | "black")}
+              data={[
+                { value: "white", label: "White" },
+                { value: "black", label: "Black" },
+              ]}
+            />
+          ) : (
+            <div />
+          )}
+          <ActionIcon flex={0} onClick={() => toggleLogsOpened()}>
+            <IconX size="1.2rem" />
+          </ActionIcon>
+        </>
+      }
+    />
+  ) : (
+    <>
+      {gameState === "settingUp" && (
+        <Stack h="100%" gap={0}>
+          <ScrollArea style={{ flex: 1 }} offsetScrollbars>
+            <Stack>
+              <Group>
+                <Text flex={1} ta="center" fz="lg" fw="bold">
+                  {match(inputColor)
+                    .with("white", () => "White")
+                    .with("random", () => "Random")
+                    .with("black", () => "Black")
+                    .exhaustive()}
+                </Text>
+                <ActionIcon onClick={cycleColor}>
+                  <IconArrowsExchange />
+                </ActionIcon>
+                <Text flex={1} ta="center" fz="lg" fw="bold">
+                  {match(inputColor)
+                    .with("white", () => "Black")
+                    .with("random", () => "Random")
+                    .with("black", () => "White")
+                    .exhaustive()}
+                </Text>
+              </Group>
+              <Box flex={1}>
+                <Group style={{ alignItems: "start" }}>
+                  <OpponentForm
+                    sameTimeControl={sameTimeControl}
+                    opponent={player1Settings}
+                    setOpponent={setPlayer1Settings}
+                    setOtherOpponent={setPlayer2Settings}
+                  />
+                  <Divider orientation="vertical" />
+                  <OpponentForm
+                    sameTimeControl={sameTimeControl}
+                    opponent={player2Settings}
+                    setOpponent={setPlayer2Settings}
+                    setOtherOpponent={setPlayer1Settings}
+                  />
+                </Group>
+              </Box>
+
+              <Paper withBorder p="sm">
+                <Stack>
+                  <Checkbox
+                    label={t("Board.Opponent.SameTimeControl")}
+                    checked={sameTimeControl}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setSameTimeControl(checked);
+                      if (checked) {
+                        setPlayer2Settings((prev) => ({
+                          ...prev,
+                          timeControl: player1Settings.timeControl,
+                          timeUnit: player1Settings.timeUnit,
+                          incrementUnit: player1Settings.incrementUnit,
+                        }));
+                      }
+                    }}
+                  />
+
+                  <Divider variant="dashed" />
+
+                  <Checkbox
+                    label={t("Board.Opponent.EnableOpeningBook")}
+                    checked={openingBookEnabled}
+                    onChange={(e) => setOpeningBookEnabled(e.currentTarget.checked)}
+                  />
+
+                  {openingBookEnabled && (
+                    <>
+                      <FileInput
+                        label="Opening book (.pgn/.epd/.bin/.zip)"
+                        description={t("Import.PGN.ClickToSelect")}
+                        filename={openingBookPath}
+                        onClick={handleSelectOpeningBook}
+                        onClear={() => setOpeningBookPath(null)}
+                      />
+                      {openingBookPath?.includes(".bin") && (
+                        <NumberInput
+                          label="Polyglot max plies"
+                          description="Maximum number of plies from the starting position that the opening book will be used for."
+                          min={1}
+                          value={openingBookMaxPly}
+                          onChange={(value) => {
+                            if (typeof value === "number" && Number.isFinite(value)) {
+                              setOpeningBookMaxPly(Math.max(1, Math.trunc(value)));
+                            }
+                          }}
+                        />
+                      )}
+                    </>
+                  )}
+                </Stack>
+              </Paper>
+            </Stack>
+          </ScrollArea>
+
+          <Divider pb="sm" />
+          <Button onClick={startGame} fullWidth variant="light" disabled={error !== null}>
+            {t("Board.Opponent.StartGame")}
+          </Button>
+        </Stack>
+      )}
+      {(gameState === "playing" || gameState === "gameOver") && (
+        <Stack h="100%">
+          <Box flex={1}>
+            <GameInfo headers={headers} />
+          </Box>
+          <Group grow>
+            {gameState === "playing" && (
+              <Button
+                variant="default"
+                color="red"
+                onClick={isEngineVsEngine ? handleAbort : handleResign}
+                leftSection={<IconX />}
+              >
+                {isEngineVsEngine ? "Abort" : "Resign"}
+              </Button>
+            )}
+            {gameState === "gameOver" && (
+              <Button variant="default" onClick={handleNewGame} leftSection={<IconPlus />}>
+                New Game
+              </Button>
+            )}
+            <Button
+              variant="default"
+              onClick={() => changeToAnalysisMode()}
+              leftSection={<IconZoomCheck />}
+            >
+              Analyze
+            </Button>
+
+            {hasEngine && (
+              <Button
+                variant="default"
+                onClick={() => toggleLogsOpened()}
+                leftSection={<IconFileText size="1rem" />}
+              >
+                Engine Logs
+              </Button>
+            )}
+          </Group>
+        </Stack>
+      )}
+    </>
+  );
+
+  const notationPanelContent =
+    gameState === "settingUp" && editingMode ? (
+      <EditingCard
+        boardRef={boardRef}
+        setEditingMode={toggleEditingMode}
+        selectedPiece={selectedPiece}
+        setSelectedPiece={setSelectedPiece}
+      />
+    ) : (
+      <Stack h="100%" gap="xs">
+        <GameNotation
+          topBar
+          controls={
+            <BoardControls
+              editingMode={gameState === "settingUp" && editingMode}
+              toggleEditingMode={toggleEditingMode}
+              dirty={false}
+              canTakeBack={onePlayerIsEngine}
+              onTakeBack={onTakeBack}
+              disableVariations
+              allowEditing={gameState === "settingUp"}
+            />
+          }
+        />
+        <MoveControls />
+      </Stack>
+    );
+
   return (
     <>
       <Portal target="#left" style={{ height: "100%" }}>
@@ -614,209 +845,49 @@ function BoardGame() {
         />
       </Portal>
       <Portal target="#topRight" style={{ height: "100%", overflow: "hidden" }}>
-        <Paper withBorder shadow="sm" p="md" h="100%">
-          {logsOpened ? (
-            <EngineLogsView
-              logs={engineLogs}
-              onRefresh={fetchEngineLogs}
-              additionalControls={
-                <>
-                  {players.white.type === "engine" && players.black.type === "engine" ? (
-                    <SegmentedControl
-                      value={logsColor}
-                      onChange={(value) => setLogsColor(value as "white" | "black")}
-                      data={[
-                        { value: "white", label: "White" },
-                        { value: "black", label: "Black" },
-                      ]}
-                    />
-                  ) : (
-                    <div />
-                  )}
-                  <ActionIcon flex={0} onClick={() => toggleLogsOpened()}>
-                    <IconX size="1.2rem" />
-                  </ActionIcon>
-                </>
-              }
-            />
-          ) : (
-            <>
-              {gameState === "settingUp" && (
-                <Stack h="100%" gap={0}>
-                  <ScrollArea style={{ flex: 1 }} offsetScrollbars>
-                    <Stack>
-                      <Group>
-                        <Text flex={1} ta="center" fz="lg" fw="bold">
-                          {match(inputColor)
-                            .with("white", () => "White")
-                            .with("random", () => "Random")
-                            .with("black", () => "Black")
-                            .exhaustive()}
-                        </Text>
-                        <ActionIcon onClick={cycleColor}>
-                          <IconArrowsExchange />
-                        </ActionIcon>
-                        <Text flex={1} ta="center" fz="lg" fw="bold">
-                          {match(inputColor)
-                            .with("white", () => "Black")
-                            .with("random", () => "Random")
-                            .with("black", () => "White")
-                            .exhaustive()}
-                        </Text>
-                      </Group>
-                      <Box flex={1}>
-                        <Group style={{ alignItems: "start" }}>
-                          <OpponentForm
-                            sameTimeControl={sameTimeControl}
-                            opponent={player1Settings}
-                            setOpponent={setPlayer1Settings}
-                            setOtherOpponent={setPlayer2Settings}
-                          />
-                          <Divider orientation="vertical" />
-                          <OpponentForm
-                            sameTimeControl={sameTimeControl}
-                            opponent={player2Settings}
-                            setOpponent={setPlayer2Settings}
-                            setOtherOpponent={setPlayer1Settings}
-                          />
-                        </Group>
-                      </Box>
-
-                      <Paper withBorder p="sm">
-                        <Stack>
-                          <Checkbox
-                            label={t("Board.Opponent.SameTimeControl")}
-                            checked={sameTimeControl}
-                            onChange={(e) => {
-                              const checked = e.target.checked;
-                              setSameTimeControl(checked);
-                              if (checked) {
-                                setPlayer2Settings((prev) => ({
-                                  ...prev,
-                                  timeControl: player1Settings.timeControl,
-                                  timeUnit: player1Settings.timeUnit,
-                                  incrementUnit: player1Settings.incrementUnit,
-                                }));
-                              }
-                            }}
-                          />
-
-                          <Divider variant="dashed" />
-
-                          <Checkbox
-                            label={t("Board.Opponent.EnableOpeningBook")}
-                            checked={openingBookEnabled}
-                            onChange={(e) => setOpeningBookEnabled(e.currentTarget.checked)}
-                          />
-
-                          {openingBookEnabled && (
-                            <>
-                              <FileInput
-                                label="Opening book (.pgn/.epd/.bin/.zip)"
-                                description={t("Import.PGN.ClickToSelect")}
-                                filename={openingBookPath}
-                                onClick={handleSelectOpeningBook}
-                                onClear={() => setOpeningBookPath(null)}
-                              />
-                              {openingBookPath?.includes(".bin") && (
-                                <NumberInput
-                                  label="Polyglot max plies"
-                                  description="Maximum number of plies from the starting position that the opening book will be used for."
-                                  min={1}
-                                  value={openingBookMaxPly}
-                                  onChange={(value) => {
-                                    if (typeof value === "number" && Number.isFinite(value)) {
-                                      setOpeningBookMaxPly(Math.max(1, Math.trunc(value)));
-                                    }
-                                  }}
-                                />
-                              )}
-                            </>
-                          )}
-                        </Stack>
-                      </Paper>
-                    </Stack>
-                  </ScrollArea>
-
-                  <Divider pb="sm" />
-                  <Button onClick={startGame} fullWidth variant="light" disabled={error !== null}>
-                    {t("Board.Opponent.StartGame")}
-                  </Button>
-                </Stack>
-              )}
-              {(gameState === "playing" || gameState === "gameOver") && (
-                <Stack h="100%">
-                  <Box flex={1}>
-                    <GameInfo headers={headers} />
-                  </Box>
-                  <Group grow>
-                    {gameState === "playing" && (
-                      <Button
-                        variant="default"
-                        color="red"
-                        onClick={isEngineVsEngine ? handleAbort : handleResign}
-                        leftSection={<IconX />}
-                      >
-                        {isEngineVsEngine ? "Abort" : "Resign"}
-                      </Button>
-                    )}
-                    {gameState === "gameOver" && (
-                      <Button variant="default" onClick={handleNewGame} leftSection={<IconPlus />}>
-                        New Game
-                      </Button>
-                    )}
-                    <Button
-                      variant="default"
-                      onClick={() => changeToAnalysisMode()}
-                      leftSection={<IconZoomCheck />}
-                    >
-                      Analyze
-                    </Button>
-
-                    {hasEngine && (
-                      <Button
-                        variant="default"
-                        onClick={() => toggleLogsOpened()}
-                        leftSection={<IconFileText size="1rem" />}
-                      >
-                        Engine Logs
-                      </Button>
-                    )}
-                  </Group>
-                </Stack>
-              )}
-            </>
-          )}
-        </Paper>
-      </Portal>
-      <Portal target="#bottomRight" style={{ height: "100%" }}>
-        {gameState === "settingUp" && editingMode ? (
-          <EditingCard
-            boardRef={boardRef}
-            setEditingMode={toggleEditingMode}
-            selectedPiece={selectedPiece}
-            setSelectedPiece={setSelectedPiece}
-          />
+        {isTabbedPanels ? (
+          <Paper withBorder shadow="sm" h="100%" style={{ overflow: "hidden" }}>
+            <Tabs
+              w="100%"
+              h="100%"
+              value={panelTab}
+              onChange={(v) => setPanelTab((v as "game" | "moves") || "game")}
+              keepMounted={false}
+              activateTabWithKeyboard={false}
+              style={{ display: "flex", flexDirection: "column" }}
+              styles={{
+                list: { flexWrap: "nowrap", overflowX: "auto", scrollbarWidth: "none" },
+                tabLabel: { flex: 0, whiteSpace: "nowrap" },
+                tab: { display: "flex", justifyContent: "center", gap: "0.3rem", flexShrink: 0 },
+              }}
+            >
+              <Tabs.List grow>
+                <Tabs.Tab value="game" leftSection={<IconChess size="1rem" />}>
+                  {gameState === "settingUp" ? "Setup" : "Game"}
+                </Tabs.Tab>
+                <Tabs.Tab value="moves" leftSection={<IconFileText size="1rem" />}>
+                  {t("Board.Tabs.Moves")}
+                </Tabs.Tab>
+              </Tabs.List>
+              <Tabs.Panel value="game" flex={1} p="md" style={{ overflow: "hidden", minHeight: 0 }}>
+                {gamePanelContent}
+              </Tabs.Panel>
+              <Tabs.Panel value="moves" flex={1} style={{ overflow: "hidden", minHeight: 0 }}>
+                {notationPanelContent}
+              </Tabs.Panel>
+            </Tabs>
+          </Paper>
         ) : (
-          <Stack h="100%" gap="xs">
-            <GameNotation
-              topBar
-              controls={
-                <BoardControls
-                  editingMode={gameState === "settingUp" && editingMode}
-                  toggleEditingMode={toggleEditingMode}
-                  dirty={false}
-                  canTakeBack={onePlayerIsEngine}
-                  onTakeBack={onTakeBack}
-                  disableVariations
-                  allowEditing={gameState === "settingUp"}
-                />
-              }
-            />
-            <MoveControls />
-          </Stack>
+          <Paper withBorder shadow="sm" p="md" h="100%">
+            {gamePanelContent}
+          </Paper>
         )}
       </Portal>
+      {!isTabbedPanels && (
+        <Portal target="#bottomRight" style={{ height: "100%" }}>
+          {notationPanelContent}
+        </Portal>
+      )}
     </>
   );
 }

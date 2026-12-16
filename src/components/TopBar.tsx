@@ -11,6 +11,7 @@ import {
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useEffect, useState } from "react";
 import { EboardMenu } from "./eboard/EboardMenu";
+import { LayoutMenu } from "./LayoutMenu";
 import classes from "./TopBar.module.css";
 
 const appWindow = getCurrentWebviewWindow();
@@ -170,6 +171,7 @@ function TopBar({ menuActions }: { menuActions: MenuGroup[] }) {
         </Group>
       </Box>
       <Group gap="xs" pr={import.meta.env.VITE_WEB_MODE === "1" ? "sm" : 0}>
+        <LayoutMenu />
         <EboardMenu />
         {import.meta.env.VITE_WEB_MODE !== "1" && (
           <Box>

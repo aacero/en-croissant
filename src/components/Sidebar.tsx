@@ -15,6 +15,7 @@ import { useAtomValue } from "jotai";
 import { useTranslation } from "react-i18next";
 import { nativeBarAtom } from "@/state/atoms";
 import { EboardMenu } from "./eboard/EboardMenu";
+import { LayoutMenu } from "./LayoutMenu";
 import classes from "./Sidebar.module.css";
 
 interface NavbarLinkProps {
@@ -72,6 +73,7 @@ export function SideBar() {
       </AppShellSection>
       <AppShellSection>
         <Stack justify="center" align="center" gap={4}>
+          {topBarHidden && <LayoutMenu compact />}
           {topBarHidden && <EboardMenu compact />}
           <NavbarLink icon={IconSettings} label={t("SideBar.Settings")} url="/settings" />
         </Stack>

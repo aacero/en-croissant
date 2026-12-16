@@ -24,12 +24,14 @@ import {
   currentReportModalOpenAtom,
   currentTabAtom,
   currentTabSelectedAtom,
+  defaultPanelTabAtom,
   enableAllAtom,
   isCompactLayoutAtom,
   practiceStateAtom,
   tabsAtom,
 } from "@/state/atoms";
 import { keyMapAtom } from "@/state/keybinds";
+import { resolveAnalysisPanelTab } from "@/utils/boardLayout";
 import { defaultPGN } from "@/utils/chess";
 import { getTabFile, saveToFile } from "@/utils/tabs";
 import DetachedEval from "../common/DetachedEval";
@@ -181,6 +183,24 @@ function BoardAnalysis() {
   ]);
 
   const isCompact = useAtomValue(isCompactLayoutAtom);
+  const defaultPanelTab = useAtomValue(defaultPanelTabAtom);
+  const effectiveTabSelected = resolveAnalysisPanelTab(
+    currentTabSelected,
+    defaultPanelTab,
+    isCompact,
+  );
+
+  useEffect(() => {
+    if (!isCompact && currentTabSelected === "moves") {
+      setCurrentTabSelected(defaultPanelTab || "info");
+    }
+  }, [isCompact, currentTabSelected, defaultPanelTab, setCurrentTabSelected]);
+
+  useEffect(() => {
+    if (isCompact && editingMode && currentTabSelected !== "moves") {
+      setCurrentTabSelected("moves");
+    }
+  }, [isCompact, editingMode, currentTabSelected, setCurrentTabSelected]);
 
   const notationPanel = editingMode ? (
     <EditingCard
@@ -230,8 +250,8 @@ function BoardAnalysis() {
           <Tabs
             w="100%"
             h="100%"
-            value={currentTabSelected}
-            onChange={(v) => setCurrentTabSelected(v || (isCompact ? "moves" : "info"))}
+            value={effectiveTabSelected}
+            onChange={(v) => setCurrentTabSelected(v || (isCompact ? "moves" : defaultPanelTab || "info"))}
             keepMounted={false}
             activateTabWithKeyboard={false}
             style={{
@@ -239,13 +259,20 @@ function BoardAnalysis() {
               flexDirection: "column",
             }}
             styles={{
+              list: {
+                flexWrap: "nowrap",
+                overflowX: "auto",
+                scrollbarWidth: "none",
+              },
               tabLabel: {
                 flex: 0,
+                whiteSpace: "nowrap",
               },
               tab: {
                 display: "flex",
                 justifyContent: "center",
                 gap: "0.3rem",
+                flexShrink: 0,
               },
             }}
           >
@@ -274,25 +301,25 @@ function BoardAnalysis() {
               </Tabs.Tab>
             </Tabs.List>
             {isCompact && (
-              <Tabs.Panel value="moves" flex={1} style={{ overflowY: "hidden" }}>
+              <Tabs.Panel value="moves" flex={1} style={{ overflowY: "hidden", minHeight: 0 }}>
                 {notationPanel}
               </Tabs.Panel>
             )}
             {isRepertoire && (
-              <Tabs.Panel value="practice" flex={1} style={{ overflowY: "hidden" }}>
+              <Tabs.Panel value="practice" flex={1} style={{ overflowY: "hidden", minHeight: 0 }}>
                 <PracticePanel />
               </Tabs.Panel>
             )}
-            <Tabs.Panel value="info" flex={1} style={{ overflowY: "hidden" }}>
+            <Tabs.Panel value="info" flex={1} style={{ overflowY: "hidden", minHeight: 0 }}>
               <InfoPanel addGame={addGame} />
             </Tabs.Panel>
-            <Tabs.Panel value="database" flex={1} style={{ overflowY: "hidden" }}>
+            <Tabs.Panel value="database" flex={1} style={{ overflowY: "hidden", minHeight: 0 }}>
               <DatabasePanel />
             </Tabs.Panel>
-            <Tabs.Panel value="annotate" flex={1} style={{ overflowY: "hidden" }}>
+            <Tabs.Panel value="annotate" flex={1} style={{ overflowY: "hidden", minHeight: 0 }}>
               <AnnotationPanel />
             </Tabs.Panel>
-            <Tabs.Panel value="analysis" flex={1} style={{ overflowY: "hidden" }}>
+            <Tabs.Panel value="analysis" flex={1} style={{ overflowY: "hidden", minHeight: 0 }}>
               <AnalysisPanel />
             </Tabs.Panel>
           </Tabs>

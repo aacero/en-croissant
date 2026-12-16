@@ -24,6 +24,15 @@ import { commands, type BestMoves, type GoMode } from "@/bindings";
 import { DEFAULT_TIME_CONTROL, type OpponentSettings } from "@/components/boards/OpponentForm";
 import { type Position, positionSchema } from "@/components/files/opening";
 import type { LocalOptions } from "@/components/panels/database/DatabasePanel";
+import {
+    type BoardLayoutPreset,
+    DEFAULT_SPLIT_NODE,
+    DEFAULT_STACKED_NODE,
+    DEFAULT_TABBED_NODE,
+    type ResolvedBoardLayout,
+    usesTabbedPanels,
+    type WindowsState,
+} from "@/utils/boardLayout";
 import { positionFromFen, swapMove } from "@/utils/chessops";
 import type { SuccessDatabaseInfo } from "@/utils/db";
 import { type Engine, type EngineSettings, engineSchema } from "@/utils/engines";
@@ -248,7 +257,25 @@ export const is3dAtom = atomWithStorage<boolean>("is-3d", false);
 export const primaryColorAtom = atomWithStorage<MantineColor>("mantine-primary-color", "blue");
 export const sessionsAtom = atomWithStorage<Session[]>("sessions", []);
 export const nativeBarAtom = atomWithStorage<boolean>("native-bar", false);
-export const isCompactLayoutAtom = atom<boolean>(false);
+export const boardLayoutPresetAtom = atomWithStorage<BoardLayoutPreset>(
+    "board-layout-preset",
+    "auto",
+    undefined,
+    { getOnInit: true },
+);
+export const resolvedBoardLayoutAtom = atom<ResolvedBoardLayout>("split");
+export const isCompactLayoutAtom = atom<boolean>((get) =>
+    usesTabbedPanels(get(resolvedBoardLayoutAtom)),
+);
+export const windowsStateAtom = atomWithStorage<WindowsState>("windowsState", {
+    currentNode: DEFAULT_SPLIT_NODE,
+});
+export const tabbedWindowsStateAtom = atomWithStorage<WindowsState>("tabbedWindowsState", {
+    currentNode: DEFAULT_TABBED_NODE,
+});
+export const compactWindowsStateAtom = atomWithStorage<WindowsState>("compactWindowsState", {
+    currentNode: DEFAULT_STACKED_NODE,
+});
 export const showSidebarAtom = atomWithStorage<boolean>("show-sidebar", true);
 export const showTabBarAtom = atomWithStorage<boolean>("show-tabbar", true);
 export const telemetryEnabledAtom = atomWithStorage<boolean>("telemetry-enabled", true, undefined, {

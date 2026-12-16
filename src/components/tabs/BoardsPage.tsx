@@ -8,7 +8,22 @@ import { useTranslation } from "react-i18next";
 import { Mosaic, type MosaicNode } from "react-mosaic-component";
 import { match } from "ts-pattern";
 import { commands } from "@/bindings";
-import { activeTabAtom, isCompactLayoutAtom, showTabBarAtom, tabsAtom } from "@/state/atoms";
+import {
+  activeTabAtom,
+  boardLayoutPresetAtom,
+  compactWindowsStateAtom,
+  resolvedBoardLayoutAtom,
+  showTabBarAtom,
+  tabbedWindowsStateAtom,
+  tabsAtom,
+  windowsStateAtom,
+} from "@/state/atoms";
+import {
+  type BoardViewId,
+  parseBoardLayoutPreset,
+  resolveBoardLayout,
+  sanitizeMosaicNode,
+} from "@/utils/boardLayout";
 import { keyMapAtom } from "@/state/keybinds";
 import { createDebouncedSessionStorage } from "@/state/store/debouncedStorage";
 import { createTreeStore } from "@/state/store/tree";
@@ -27,7 +42,6 @@ import "react-mosaic-component/react-mosaic-component.css";
 
 import "@/styles/react-mosaic.css";
 import { platform } from "@tauri-apps/plugin-os";
-import { atomWithStorage } from "jotai/utils";
 import classes from "./BoardsPage.module.css";
 
 const treeStorage = createDebouncedSessionStorage<TreeState>();
@@ -301,68 +315,45 @@ export default function BoardsPage() {
   );
 }
 
-type ViewId = "left" | "topRight" | "bottomRight";
-
 const fullLayout: { [viewId: string]: ReactNode } = {
   left: <div id="left" />,
   topRight: <div id="topRight" />,
   bottomRight: <div id="bottomRight" />,
 };
 
-interface WindowsState {
-  currentNode: MosaicNode<ViewId> | null;
-}
-
-const defaultWideNode: MosaicNode<ViewId> = {
-  direction: "row",
-  first: "left",
-  second: {
-    direction: "column",
-    first: "topRight",
-    second: "bottomRight",
-  },
-};
-
-const defaultCompactNode: MosaicNode<ViewId> = {
-  direction: "column",
-  first: "left",
-  second: "topRight",
-  splitPercentage: 50,
-};
-
-const windowsStateAtom = atomWithStorage<WindowsState>("windowsState", {
-  currentNode: defaultWideNode,
-});
-
-const compactWindowsStateAtom = atomWithStorage<WindowsState>("compactWindowsState", {
-  currentNode: defaultCompactNode,
-});
-
 function TabSwitch({ tab }: { tab: Tab }) {
-  const { ref: containerRef, width } = useElementSize();
-  const setIsCompactLayout = useSetAtom(isCompactLayoutAtom);
-  const isCompact = width > 0 && width < 850;
+  const { ref: containerRef, width, height } = useElementSize();
+  const rawPreset = useAtomValue(boardLayoutPresetAtom);
+  const preset = parseBoardLayoutPreset(rawPreset);
+  const setResolvedLayout = useSetAtom(resolvedBoardLayoutAtom);
+  const resolvedLayout = resolveBoardLayout(preset, width, height);
 
   useEffect(() => {
-    setIsCompactLayout(isCompact);
-  }, [isCompact, setIsCompactLayout]);
+    setResolvedLayout(resolvedLayout);
+  }, [resolvedLayout, setResolvedLayout]);
 
   const [windowsState, setWindowsState] = useAtom(windowsStateAtom);
+  const [tabbedWindowsState, setTabbedWindowsState] = useAtom(tabbedWindowsStateAtom);
   const [compactWindowsState, setCompactWindowsState] = useAtom(compactWindowsStateAtom);
 
-  const currentLayoutNode = isCompact
-    ? (compactWindowsState.currentNode ?? defaultCompactNode)
-    : (windowsState.currentNode ?? defaultWideNode);
+  const currentLayoutNode =
+    resolvedLayout === "stacked"
+      ? sanitizeMosaicNode(compactWindowsState.currentNode, "stacked")
+      : resolvedLayout === "tabbed"
+        ? sanitizeMosaicNode(tabbedWindowsState.currentNode, "tabbed")
+        : sanitizeMosaicNode(windowsState.currentNode, "split");
 
   const handleLayoutChange = useCallback(
-    (currentNode: MosaicNode<ViewId> | null) => {
-      if (isCompact) {
+    (currentNode: MosaicNode<BoardViewId> | null) => {
+      if (resolvedLayout === "stacked") {
         setCompactWindowsState({ currentNode });
+      } else if (resolvedLayout === "tabbed") {
+        setTabbedWindowsState({ currentNode });
       } else {
         setWindowsState({ currentNode });
       }
     },
-    [isCompact, setCompactWindowsState, setWindowsState],
+    [resolvedLayout, setCompactWindowsState, setTabbedWindowsState, setWindowsState],
   );
 
   return (
@@ -371,7 +362,7 @@ function TabSwitch({ tab }: { tab: Tab }) {
         .with("new", () => <NewTabHome id={tab.value} />)
         .with("play", () => (
           <TreeStateProvider id={tab.value}>
-            <Mosaic<ViewId>
+            <Mosaic<BoardViewId>
               renderTile={(id) => fullLayout[id]}
               value={currentLayoutNode}
               onChange={handleLayoutChange}
@@ -382,7 +373,7 @@ function TabSwitch({ tab }: { tab: Tab }) {
         ))
         .with("analysis", () => (
           <TreeStateProvider id={tab.value}>
-            <Mosaic<ViewId>
+            <Mosaic<BoardViewId>
               renderTile={(id) => fullLayout[id]}
               value={currentLayoutNode}
               onChange={handleLayoutChange}
@@ -393,7 +384,7 @@ function TabSwitch({ tab }: { tab: Tab }) {
         ))
         .with("puzzles", () => (
           <TreeStateProvider id={tab.value}>
-            <Mosaic<ViewId>
+            <Mosaic<BoardViewId>
               renderTile={(id) => fullLayout[id]}
               value={currentLayoutNode}
               onChange={handleLayoutChange}
